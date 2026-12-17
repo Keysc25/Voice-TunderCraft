@@ -12,7 +12,7 @@ const serverName = 'TunderCraft SMP';
 const appTitle = 'TunderCraft Voice';
 const storeUrl = 'https://tundercraft.store';
 const voteUrl = 'https://vote.tundercraft.store';
-const discordUrl = 'https://discord.gg/454xVbBZt';
+const discordUrl = 'https://discord.tundercraft.store';
 
 /// Nama pemain seperti yang dilihat server.
 ///
