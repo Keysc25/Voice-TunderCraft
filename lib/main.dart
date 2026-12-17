@@ -50,6 +50,9 @@ const _silentCodecFrames = 50;
 
 enum _JoinField { username, password }
 
+/// Speaker mati selalu berarti mic mati, jadi dua sakelar hanya punya tiga keadaan.
+enum VoiceMode { talk, listen, silent }
+
 class TunderVoiceApp extends StatefulWidget {
   const TunderVoiceApp({
     super.key,
@@ -251,13 +254,11 @@ class _HomeScreen extends StatefulWidget {
   State<_HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<_HomeScreen> {
+class _HomeScreenState extends State<_HomeScreen> with WidgetsBindingObserver {
   late bool _connected = widget.initiallyConnected;
-  bool _muted = false;
-  bool _openMic = true;
-  bool _pttActive = false;
+  VoiceMode _mode = VoiceMode.talk;
+  bool _bubbleAllowed = true;
   bool _transferring = false;
-  bool _pttOverlayOpen = false;
   int _connectionGeneration = 0;
   int _micGeneration = 0;
   int _audioGeneration = 0;
@@ -275,8 +276,6 @@ class _HomeScreenState extends State<_HomeScreen> {
   bool _reconnecting = false;
   bool _fatalSeen = false;
   int _emptyEncodes = 0;
-  final _pttAvailable = ValueNotifier<bool>(true);
-  bool _notificationOpenMicOverride = false;
   bool _localAudioTest = false;
   bool _localAudioActive = false;
   bool _rememberPassword = false;
@@ -312,6 +311,8 @@ class _HomeScreenState extends State<_HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_checkBubble());
     _diagnostics = DiagnosticsSnapshot(
       state: widget.initiallyConnected
           ? AppConnectionState.connected
@@ -331,14 +332,20 @@ class _HomeScreenState extends State<_HomeScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Kembali dari layar izin Android.
+    if (state == AppLifecycleState.resumed) unawaited(_checkBubble());
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     ++_connectionGeneration;
     ++_audioGeneration;
     ++_micGeneration;
     _negotiationTimer?.cancel();
     _reconnectTimer?.cancel();
     _diagnosticsRefresh?.cancel();
-    _pttAvailable.dispose();
     _joinConfirmationTimer?.cancel();
     _notificationTransientTimer?.cancel();
     _usernameController.dispose();
@@ -622,8 +629,6 @@ class _HomeScreenState extends State<_HomeScreen> {
                 onPressed: _busy ? null : _toggleLocalAudioTest,
               ),
             ),
-            const SizedBox(width: 12),
-            _speakerToggleButton(key: const Key('joinSpeakerToggleButton')),
           ],
         ),
         if (_localAudioTest) ...[
@@ -781,6 +786,8 @@ class _HomeScreenState extends State<_HomeScreen> {
                     const SizedBox(height: 12),
                     TunderCard(child: _callControls()),
                     const SizedBox(height: 12),
+                    _bubbleCard(),
+                    const SizedBox(height: 12),
                     Row(
                       children: [
                         Expanded(
@@ -837,7 +844,11 @@ class _HomeScreenState extends State<_HomeScreen> {
                   ),
                 ),
                 child: Icon(
-                  _muted ? Icons.mic_off : Icons.mic,
+                  _micOn
+                      ? Icons.mic
+                      : _soundOn
+                      ? Icons.mic_off
+                      : Icons.volume_off,
                   size: 30,
                   color: live ? tcNight : tcMuted,
                 ),
@@ -880,58 +891,83 @@ class _HomeScreenState extends State<_HomeScreen> {
   Widget _callControls() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Row(
-        children: [
-          Expanded(
-            child: SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(_l.microphone),
-              subtitle: Text(_muted ? _l.muted : _l.unmuted),
-              value: !_muted,
-              onChanged: _setMicEnabled,
-            ),
-          ),
-          const SizedBox(width: 16),
-          _speakerToggleButton(key: const Key('voiceSpeakerToggleButton')),
-        ],
+      _toggleTile(
+        key: const Key('micSwitch'),
+        title: _l.mic,
+        hint: _micOn ? _l.micOnHint : _l.micOffHint,
+        icon: _micOn ? Icons.mic : Icons.mic_off,
+        value: _micOn,
+        onChanged: _setMic,
       ),
-      SwitchListTile(
-        key: const Key('openMicSwitch'),
-        contentPadding: EdgeInsets.zero,
-        title: Text(_l.openMic),
-        subtitle: Text(_l.pttOnly),
-        value: _openMic,
-        onChanged: (value) {
-          ++_micGeneration;
-          setState(() {
-            _openMic = value;
-            _pttActive = false;
-            _notificationOpenMicOverride = false;
-          });
-          unawaited(_updateCallNotification());
-        },
-      ),
-      if (!_effectiveOpenMic) ...[
-        const SizedBox(height: 8),
-        HoldToTalk(
-          key: const Key('inlinePtt'),
-          available: _pttAvailable,
-          enabled: !_muted && _diagnostics.micRunning,
-          label: _l.holdToTalk,
-          talkingLabel: _l.talking,
-          hint: _l.pttAccessibleHint,
-          onTalkingChanged: _setPttActive,
-        ),
-      ],
       const SizedBox(height: 8),
-      TunderButton(
-        key: const Key('openPttButton'),
-        label: _l.fullscreenPtt,
-        icon: Icons.fullscreen,
-        onPressed: _transferring ? null : _showPtt,
+      _toggleTile(
+        key: const Key('soundSwitch'),
+        title: _l.speaker,
+        hint: _soundOn ? _l.soundOnHint : _l.soundOffHint,
+        icon: _soundOn ? Icons.volume_up : Icons.volume_off,
+        value: _soundOn,
+        onChanged: _setSound,
       ),
     ],
   );
+
+  Widget _toggleTile({
+    required Key key,
+    required String title,
+    required String hint,
+    required IconData icon,
+    required bool value,
+    required Future<void> Function(bool value) onChanged,
+  }) => Material(
+    color: tcField,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(14),
+      side: BorderSide(color: value ? tcGold : tcLine, width: 1.5),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: SwitchListTile(
+      key: key,
+      secondary: Icon(icon, color: value ? tcGold : tcMuted),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+      subtitle: Text(hint, style: const TextStyle(color: tcMuted)),
+      value: value,
+      onChanged: (on) => unawaited(onChanged(on)),
+    ),
+  );
+
+  Widget _bubbleCard() => TunderCard(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          _l.bubbleTitle,
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          _bubbleAllowed ? _l.bubbleReady : _l.bubbleNeeded,
+          style: const TextStyle(color: tcMuted, height: 1.4),
+        ),
+        if (!_bubbleAllowed) ...[
+          const SizedBox(height: 12),
+          TunderButton(
+            key: const Key('bubbleButton'),
+            label: _l.bubbleEnable,
+            icon: Icons.bubble_chart_outlined,
+            primary: true,
+            onPressed: () => unawaited(_notification.openBubbleSettings()),
+          ),
+        ],
+      ],
+    ),
+  );
+
+  Future<void> _checkBubble() async {
+    final allowed = await _notification.bubbleAllowed();
+    if (mounted && allowed != _bubbleAllowed) {
+      setState(() => _bubbleAllowed = allowed);
+    }
+  }
 
   Widget _voiceTab() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -943,11 +979,6 @@ class _HomeScreenState extends State<_HomeScreen> {
       const SizedBox(height: 8),
       Text(
         _l.microphoneValue(_micStatusText()),
-        style: const TextStyle(color: tcMuted),
-      ),
-      const SizedBox(height: 4),
-      Text(
-        _l.playbackValue(_playbackStatusText(), _audioRouteText()),
         style: const TextStyle(color: tcMuted),
       ),
       if (_diagnostics.audioError.isNotEmpty) ...[
@@ -1012,49 +1043,6 @@ class _HomeScreenState extends State<_HomeScreen> {
       ),
     ],
   );
-
-  void _setPttActive(bool talking) {
-    ++_micGeneration;
-    setState(
-      () => _pttActive = talking && !_transferring && _connected && !_muted,
-    );
-  }
-
-  void _showPtt() {
-    ++_micGeneration;
-    if (!_connected || _transferring) return;
-    final previousOpenMic = _openMic;
-    final previousMuted = _muted;
-    setState(() {
-      _openMic = false;
-      _muted = false;
-      _notificationOpenMicOverride = false;
-      _pttActive = false;
-    });
-    _pttOverlayOpen = true;
-    unawaited(_setMicEnabled(true));
-    unawaited(_updateCallNotification());
-    showDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      builder: (context) => _PushToTalkOverlay(
-        available: _pttAvailable,
-        onTalkingChanged: (talking) {
-          if (!mounted) return;
-          _setPttActive(talking);
-        },
-      ),
-    ).whenComplete(() {
-      _pttOverlayOpen = false;
-      if (!mounted || !_connected) return;
-      setState(() {
-        _openMic = previousOpenMic;
-        _notificationOpenMicOverride = false;
-        _pttActive = false;
-      });
-      unawaited(_setMicEnabled(!previousMuted));
-    });
-  }
 
   Future<void> _showDiagnostics() async {
     _flushMicPacketDiagnostics();
@@ -1243,7 +1231,6 @@ class _HomeScreenState extends State<_HomeScreen> {
         resumedTransfer = wasTransferring;
         _connected = true;
         _transferring = false;
-        _pttAvailable.value = !_muted && _diagnostics.micRunning;
         if (becameConnected || wasTransferring) {
           _diagnostics = _diagnostics.copyWith(
             state:
@@ -1262,8 +1249,6 @@ class _HomeScreenState extends State<_HomeScreen> {
         _negotiationTimer?.cancel();
         unawaited(_audio.resetCodecs());
         _transferring = true;
-        _pttActive = false;
-        _pttAvailable.value = false;
         _diagnostics = _diagnostics.copyWith(
           state: AppConnectionState.transferring,
         );
@@ -1361,7 +1346,11 @@ class _HomeScreenState extends State<_HomeScreen> {
   }
 
   Future<void> _handleAudioFrame(List<int> bytes) async {
-    if (!mounted || !_connected || _transferring || _pendingAudioFrames >= 4) {
+    if (!mounted ||
+        !_connected ||
+        _transferring ||
+        !_soundOn ||
+        _pendingAudioFrames >= 4) {
       return;
     }
     final generation = _audioGeneration;
@@ -1373,6 +1362,7 @@ class _HomeScreenState extends State<_HomeScreen> {
         mounted &&
         _connected &&
         !_transferring &&
+        _soundOn &&
         generation == _audioGeneration;
     _pendingAudioFrames++;
     try {
@@ -1416,9 +1406,7 @@ class _HomeScreenState extends State<_HomeScreen> {
     _micReady = false;
     _negotiationTimer?.cancel();
     ++_connectionGeneration;
-    if (_pttOverlayOpen) Navigator.of(context).pop();
     _transferring = false;
-    _pttAvailable.value = false;
     _joinConfirmationTimer?.cancel();
     _notificationTransientTimer?.cancel();
     unawaited(_notification.stop());
@@ -1426,7 +1414,6 @@ class _HomeScreenState extends State<_HomeScreen> {
     setState(() {
       _busy = false;
       _connected = false;
-      _pttActive = false;
       _diagnostics = _diagnostics.copyWith(
         state: AppConnectionState.disconnected,
         lastCloseCode: code,
@@ -1472,16 +1459,16 @@ class _HomeScreenState extends State<_HomeScreen> {
   Future<void> _handleNotificationAction(CallNotificationAction action) async {
     switch (action.type) {
       case 'mute':
-        await _setMicEnabled(false);
+        await _setMic(false);
         return;
       case 'unmute':
-        await _setMicEnabled(true, notificationOpenMicOverride: true);
+        await _setMic(true);
         return;
-      case 'speaker':
-        await _setSpeakerphone(true);
+      case 'soundOn':
+        await _setSound(true);
         return;
-      case 'earpiece':
-        await _setSpeakerphone(false);
+      case 'soundOff':
+        await _setSound(false);
         return;
       case 'hangUp':
         await _disconnect();
@@ -1601,12 +1588,10 @@ class _HomeScreenState extends State<_HomeScreen> {
     _negotiationTimer?.cancel();
     _reconnectTimer?.cancel();
     _reconnecting = false;
-    if (_pttOverlayOpen) Navigator.of(context).pop();
     ++_connectionGeneration;
     _connected = false;
     _busy = false;
     _transferring = false;
-    _pttAvailable.value = false;
     _joinConfirmationTimer?.cancel();
     _flushMicPacketDiagnostics();
     _notificationTransientTimer?.cancel();
@@ -1618,8 +1603,6 @@ class _HomeScreenState extends State<_HomeScreen> {
       _connected = false;
       _busy = false;
       _client = null;
-      _pttActive = false;
-      _notificationOpenMicOverride = false;
       _localAudioTest = false;
       _localAudioActive = false;
       _diagnostics = _withAudioState(
@@ -1641,7 +1624,6 @@ class _HomeScreenState extends State<_HomeScreen> {
       micStarted = await _audio.startMic();
     }
     if (!mounted || generation != _connectionGeneration || !_connected) return;
-    _pttAvailable.value = !_muted && !_transferring && micStarted;
     setState(() {
       _diagnostics = _withAudioState(_diagnostics).copyWith(
         state: _transferring
@@ -1694,8 +1676,6 @@ class _HomeScreenState extends State<_HomeScreen> {
     final gate = AudioGate(
       connected: _connected && !_transferring,
       muted: _muted,
-      openMic: _effectiveOpenMic,
-      pttActive: _pttActive,
     );
     if (!gate.shouldSend(packet) || !_micReady) return;
     if (_selectedMicFormat == 'opus') {
@@ -1723,7 +1703,6 @@ class _HomeScreenState extends State<_HomeScreen> {
           _transferring ||
           !_micReady ||
           _muted ||
-          !(_effectiveOpenMic || _pttActive) ||
           _audioClock.elapsedMicroseconds - captured > 150000) {
         return;
       }
@@ -1776,28 +1755,35 @@ class _HomeScreenState extends State<_HomeScreen> {
     });
   }
 
-  Future<void> _setMicEnabled(
-    bool enabled, {
-    bool notificationOpenMicOverride = false,
-  }) async {
-    final generation = _connectionGeneration;
+  bool get _micOn => _mode == VoiceMode.talk;
+  bool get _muted => !_micOn;
+  bool get _soundOn => _mode != VoiceMode.silent;
+
+  // Menyalakan mic ikut menyalakan speaker.
+  Future<void> _setMic(bool on) async {
+    if (on != _micOn) await _setMode(on ? VoiceMode.talk : VoiceMode.listen);
+  }
+
+  // Mematikan speaker ikut mematikan mic; menyalakannya lagi tidak membuka mic.
+  Future<void> _setSound(bool on) async {
+    if (on != _soundOn)
+      await _setMode(on ? VoiceMode.listen : VoiceMode.silent);
+  }
+
+  Future<void> _setMode(VoiceMode mode) async {
     if (!mounted) return;
+    final generation = _connectionGeneration;
     ++_micGeneration;
-    setState(() {
-      _muted = !enabled;
-      _notificationOpenMicOverride = enabled
-          ? notificationOpenMicOverride
-          : false;
-      if (_muted) _pttActive = false;
-    });
-    _pttAvailable.value = enabled && _connected && !_transferring;
-    if (!enabled) {
+    setState(() => _mode = mode);
+    if (_muted) {
       await _audio.stopMic();
     } else if (_connected || _localAudioTest) {
       await _subscribeMicPackets();
       final allowed = await _audio.requestMicPermission();
       if (!mounted || generation != _connectionGeneration) return;
-      if (allowed) await _audio.startMic();
+      // Mode bisa berubah lagi selagi menunggu izin atau mikrofon menyala.
+      if (allowed && !_muted) await _audio.startMic();
+      if (_muted) await _audio.stopMic();
       if (!allowed) {
         _showToast(_l.micDenied);
       } else if (_audio.state.lastError.isNotEmpty) {
@@ -1805,23 +1791,7 @@ class _HomeScreenState extends State<_HomeScreen> {
       }
     }
     if (!mounted) return;
-    _pttAvailable.value =
-        !_muted && _connected && !_transferring && _audio.state.micRunning;
     setState(() => _diagnostics = _withAudioState(_diagnostics));
-    await _updateCallNotification();
-  }
-
-  Future<void> _setSpeakerphone(bool enabled) async {
-    final applied = await _audio.setSpeakerphone(enabled);
-    if (!mounted) return;
-    final message = applied ? _audio.state.lastError : _l.routeError;
-    setState(() {
-      _diagnostics = _withAudioState(_diagnostics).copyWith(
-        speakerphoneEnabled: applied && enabled,
-        audioError: applied ? '' : message,
-      );
-    });
-    if (!applied) _showToast(message);
     await _updateCallNotification();
   }
 
@@ -1837,6 +1807,8 @@ class _HomeScreenState extends State<_HomeScreen> {
     });
     await _subscribeMicPackets();
     final playbackStarted = await _audio.startPlayback();
+    // Lewat speaker telinga, supaya suara mic sendiri tidak berdenging.
+    await _audio.setSpeakerphone(false);
     final micAllowed = await _audio.requestMicPermission();
     final micStarted = micAllowed ? await _audio.startMic() : false;
     if (!mounted) return;
@@ -1890,7 +1862,7 @@ class _HomeScreenState extends State<_HomeScreen> {
       status: _transferring ? _l.changingServer : _micStatusText(),
       labels: _notificationLabels(),
       muted: _muted,
-      speaker: _diagnostics.speakerphoneEnabled,
+      speaker: _soundOn,
     );
   }
 
@@ -1902,7 +1874,7 @@ class _HomeScreenState extends State<_HomeScreen> {
       status: _transferring ? _l.changingServer : _micStatusText(),
       labels: _notificationLabels(),
       muted: _muted,
-      speaker: _diagnostics.speakerphoneEnabled,
+      speaker: _soundOn,
       transientStatus: transientStatus,
     );
     if (transientStatus.isNotEmpty) {
@@ -1918,11 +1890,13 @@ class _HomeScreenState extends State<_HomeScreen> {
     'voiceActive': _l.voiceActive,
     'mute': _l.mute,
     'unmute': _l.unmute,
-    'earpiece': _l.earpiece,
-    'speaker': _l.speaker,
+    'soundOn': _l.soundOn,
+    'soundOff': _l.soundOff,
     'chat': _l.chat,
     'replyHint': _l.writeMessage,
     'hangUp': _l.hangUp,
+    'on': _l.on,
+    'off': _l.off,
     'channel': _l.notificationChannel,
     'channelDescription': _l.notificationChannelDescription,
   };
@@ -1941,17 +1915,16 @@ class _HomeScreenState extends State<_HomeScreen> {
   }
 
   String _micStatusText() {
-    if (_muted) return _l.micMuted;
+    if (!_soundOn) return _l.soundOff;
+    if (_muted) return _l.mute;
     if (!_diagnostics.micPermissionGranted) {
       return _l.micPermissionNeeded;
     }
     if (_diagnostics.micRunning) {
-      return _effectiveOpenMic ? _l.openMicOn : _l.pttReady;
+      return _l.openMicOn;
     }
     return _l.micNotCapturing;
   }
-
-  bool get _effectiveOpenMic => _openMic || _notificationOpenMicOverride;
 
   String get _playerName =>
       gameName(_usernameController.text, bedrock: _bedrock);
@@ -1991,21 +1964,6 @@ class _HomeScreenState extends State<_HomeScreen> {
     }
   }
 
-  String _playbackStatusText() {
-    return _diagnostics.playbackRunning ? _l.playbackOn : _l.playbackOff;
-  }
-
-  String _audioRouteText() {
-    switch (_diagnostics.audioRoute) {
-      case 'speaker':
-        return _l.speaker;
-      case 'normal':
-        return _l.earpiece;
-      default:
-        return _l.routeUnavailable;
-    }
-  }
-
   String _humanReadableAudioError(String message) {
     final lower = message.toLowerCase();
     if (lower.contains('permission') && lower.contains('denied')) {
@@ -2025,30 +1983,6 @@ class _HomeScreenState extends State<_HomeScreen> {
     }
     return message;
   }
-
-  Widget _speakerToggleButton({required Key key}) {
-    final selected = _diagnostics.speakerphoneEnabled;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton.filledTonal(
-          key: key,
-          tooltip: selected ? _l.useEarpiece : _l.useSpeaker,
-          isSelected: selected,
-          selectedIcon: const Icon(Icons.volume_up),
-          icon: const Icon(Icons.volume_up_outlined),
-          style: IconButton.styleFrom(
-            backgroundColor: selected ? tcGold : tcField,
-            foregroundColor: selected ? tcNight : tcText,
-            side: BorderSide(color: selected ? tcGold : tcLine, width: 1.5),
-          ),
-          onPressed: () => _setSpeakerphone(!selected),
-        ),
-        const SizedBox(height: 4),
-        Text(_l.speaker, style: const TextStyle(fontSize: 12)),
-      ],
-    );
-  }
 }
 
 class _StatusLine extends StatelessWidget {
@@ -2066,63 +2000,6 @@ class _StatusLine extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(text),
-    );
-  }
-}
-
-class _PushToTalkOverlay extends StatelessWidget {
-  const _PushToTalkOverlay({
-    required this.onTalkingChanged,
-    required this.available,
-  });
-  final ValueChanged<bool> onTalkingChanged;
-  final ValueNotifier<bool> available;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    return Dialog.fullscreen(
-      child: StormBackground(
-        child: SafeArea(
-          child: Column(
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  style: TextButton.styleFrom(foregroundColor: Colors.white),
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.arrow_back),
-                  label: Text(l.back),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: Text(
-                  l.holdToTalk,
-                  textAlign: TextAlign.center,
-                  style: pixelHeading.copyWith(color: Colors.white),
-                ),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  child: TunderCard(
-                    child: HoldToTalk(
-                      key: const Key('pttHoldZone'),
-                      available: available,
-                      enabled: true,
-                      label: l.micOff,
-                      talkingLabel: l.talking,
-                      hint: l.pttAccessibleHint,
-                      onTalkingChanged: onTalkingChanged,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

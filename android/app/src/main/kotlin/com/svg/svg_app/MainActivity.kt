@@ -1,8 +1,10 @@
 package com.svg.svg_app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -12,6 +14,8 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -39,6 +43,7 @@ class MainActivity : FlutterActivity() {
     private var audioTrack: AudioTrack? = null
     private var micThread: Thread? = null
     private var speakerphoneRequested = false
+    private var automaticRoute = true
     private var lastAudioRouteError = ""
     @Volatile private var micActive = false
     private val opus = OpusAudio()
@@ -49,6 +54,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        audioManager().registerAudioDeviceCallback(deviceCallback, mainHandler)
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -112,6 +118,11 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "requestPermission" -> requestNotificationPermission(result)
+                "bubbleAllowed" -> result.success(VoiceBubble.allowed(this))
+                "openBubbleSettings" -> {
+                    openBubbleSettings()
+                    result.success(null)
+                }
                 "start" -> {
                     CallNotificationService.start(this, notificationArgs(call.arguments))
                     result.success(null)
@@ -175,6 +186,29 @@ class MainActivity : FlutterActivity() {
         pendingPermissionResult = null
     }
 
+    override fun onStart() {
+        super.onStart()
+        CallNotificationService.setAppVisible(true)
+    }
+
+    override fun onStop() {
+        CallNotificationService.setAppVisible(false)
+        super.onStop()
+    }
+
+    private fun openBubbleSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        runCatching { startActivity(intent) }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+            }
+        }
+    }
+
     override fun onDestroy() {
         resetAudio()
         codecWorker.shutdown()
@@ -183,6 +217,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        audioManager().unregisterAudioDeviceCallback(deviceCallback)
         resetAudio()
         CallNotificationService.stop(this)
         NotificationActionBus.detach()
@@ -317,6 +352,7 @@ class MainActivity : FlutterActivity() {
 
     private fun startPlayback(): Boolean {
         if (audioTrack?.playState == AudioTrack.PLAYSTATE_PLAYING) return true
+        if (automaticRoute) routeAutomatically()
 
         val minBuffer = AudioTrack.getMinBufferSize(
             sampleRate,
@@ -463,9 +499,26 @@ class MainActivity : FlutterActivity() {
         audioManager.mode = AudioManager.MODE_NORMAL
         pendingPermissionResult?.success(false)
         pendingPermissionResult = null
+        automaticRoute = true
+    }
+
+    // Sambil main game, speaker telinga hampir tidak terdengar. Headset tetap diutamakan.
+    private fun routeAutomatically() {
+        speakerphoneRequested = !hasExternalStereoOutput(audioManager())
+        enterCommunicationMode()
+    }
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>?) = reroute()
+        override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>?) = reroute()
+
+        private fun reroute() {
+            if (automaticRoute && audioTrack != null) routeAutomatically()
+        }
     }
 
     private fun setSpeakerphone(enabled: Boolean): Boolean {
+        automaticRoute = false
         speakerphoneRequested = enabled
         enterCommunicationMode()
         return applyAudioRoute(enabled)

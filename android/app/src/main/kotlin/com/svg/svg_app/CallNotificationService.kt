@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
@@ -22,17 +23,52 @@ class CallNotificationService : Service() {
     private var speaker = false
     private var transientStatus = ""
     private var labels = Bundle()
+    private var microphoneType = false
+    private val bubble by lazy { VoiceBubble(this) }
 
     private fun label(key: String, fallback: String) = labels.getString(key) ?: fallback
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createChannel()
     }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        bubble.onScreenChanged()
+    }
+
+    // Di dalam aplikasi pilihan modenya sudah terlihat, jadi ikon cukup muncul di luar aplikasi.
+    private fun refreshBubble() {
+        if (appVisible) {
+            bubble.reset()
+        } else {
+            bubble.show(!muted, speaker, labels.keySet().associateWith { labels.getString(it).orEmpty() })
+        }
+    }
+
+    // Tidak memanggil startForeground dari latar belakang: Android bisa mencabut akses mikrofon.
+    private fun refresh(intent: Intent) {
+        readState(intent)
+        if (appVisible && !microphoneType && hasMicPermission()) {
+            startForegroundCompat(buildNotification())
+        } else {
+            notificationManager().notify(NOTIFICATION_ID, buildNotification())
+        }
+        refreshBubble()
+    }
+
+    private fun hasMicPermission() =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        instance = null
+        bubble.hide()
         stopForegroundCompat()
         super.onDestroy()
     }
@@ -48,6 +84,7 @@ class CallNotificationService : Service() {
                 readState(intent)
                 createChannel()
                 startForegroundCompat(buildNotification())
+                refreshBubble()
             }
         }
         return START_NOT_STICKY
@@ -60,7 +97,8 @@ class CallNotificationService : Service() {
             return
         }
         var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        microphoneType = hasMicPermission()
+        if (microphoneType) {
             type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
         startForeground(NOTIFICATION_ID, notification, type)
@@ -116,8 +154,8 @@ class CallNotificationService : Service() {
     }
 
     private fun routeAction(): Notification.Action {
-        val action = if (speaker) ACTION_EARPIECE else ACTION_SPEAKER
-        val title = if (speaker) label("earpiece", "Earpiece") else label("speaker", "Speaker")
+        val action = if (speaker) ACTION_SOUND_OFF else ACTION_SOUND_ON
+        val title = if (speaker) label("soundOff", "Speaker off") else label("soundOn", "Speaker on")
         return Notification.Action.Builder(
             android.R.drawable.ic_lock_silent_mode_off,
             title,
@@ -195,8 +233,8 @@ class CallNotificationService : Service() {
     companion object {
         const val ACTION_MUTE = "simple_voice_app.notification.MUTE"
         const val ACTION_UNMUTE = "simple_voice_app.notification.UNMUTE"
-        const val ACTION_SPEAKER = "simple_voice_app.notification.SPEAKER"
-        const val ACTION_EARPIECE = "simple_voice_app.notification.EARPIECE"
+        const val ACTION_SOUND_ON = "simple_voice_app.notification.SOUND_ON"
+        const val ACTION_SOUND_OFF = "simple_voice_app.notification.SOUND_OFF"
         const val ACTION_HANG_UP = "simple_voice_app.notification.HANG_UP"
         const val ACTION_REPLY = "simple_voice_app.notification.REPLY"
         const val REPLY_KEY = "simple_voice_app.notification.REPLY_TEXT"
@@ -209,6 +247,14 @@ class CallNotificationService : Service() {
         private const val EXTRA_SERVER = "server"
         private const val EXTRA_STATUS = "status"
         private const val EXTRA_MUTED = "muted"
+
+        private var instance: CallNotificationService? = null
+        private var appVisible = true
+
+        fun setAppVisible(visible: Boolean) {
+            appVisible = visible
+            instance?.refreshBubble()
+        }
         private const val EXTRA_SPEAKER = "speaker"
         private const val EXTRA_TRANSIENT_STATUS = "transientStatus"
 
@@ -217,7 +263,8 @@ class CallNotificationService : Service() {
         }
 
         fun update(context: Context, args: Map<String, Any?>) {
-            context.startForegroundServiceCompat(serviceIntent(context, SERVICE_UPDATE, args))
+            val intent = serviceIntent(context, SERVICE_UPDATE, args)
+            instance?.refresh(intent) ?: context.startForegroundServiceCompat(intent)
         }
 
         fun stop(context: Context) {

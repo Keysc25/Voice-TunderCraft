@@ -14,6 +14,11 @@ abstract interface class CallNotificationBridge {
 
   Future<bool> requestPermission();
 
+  /// Izin Android "tampil di atas aplikasi lain" untuk ikon di dalam game.
+  Future<bool> bubbleAllowed();
+
+  Future<void> openBubbleSettings();
+
   Future<void> start({
     required String server,
     required String status,
@@ -71,6 +76,24 @@ class NativeCallNotificationBridge implements CallNotificationBridge {
           false;
     } on MissingPluginException {
       return false;
+    }
+  }
+
+  @override
+  Future<bool> bubbleAllowed() async {
+    try {
+      return await _methodChannel.invokeMethod<bool>('bubbleAllowed') ?? true;
+    } on MissingPluginException {
+      return true;
+    }
+  }
+
+  @override
+  Future<void> openBubbleSettings() async {
+    try {
+      await _methodChannel.invokeMethod<void>('openBubbleSettings');
+    } on MissingPluginException {
+      return;
     }
   }
 

@@ -14,24 +14,9 @@
   "stopAudioTest": "Stop tes suara",
   "voice": "Suara",
   "chat": "Chat",
-  "microphone": "Mikrofon",
-  "mute": "Matikan mic",
-  "unmute": "Nyalakan mic",
-  "muted": "Mati",
-  "unmuted": "Menyala",
-  "openMic": "Mic selalu terbuka",
-  "pttOnly": "Matikan kalau mau tekan untuk bicara",
-  "holdToTalk": "Tahan untuk bicara",
-  "fullscreenPtt": "Tombol bicara layar penuh",
-  "back": "Kembali",
-  "talking": "Kamu sedang bicara",
-  "micOff": "Mic kamu mati",
-  "pttAccessibleHint": "Tahan untuk bicara. Dengan pembaca layar, ketuk untuk mulai atau berhenti bicara.",
+  "mute": "Mic off",
+  "unmute": "Mic on",
   "speaker": "Speaker",
-  "earpiece": "Speaker telinga",
-  "useSpeaker": "Pakai speaker",
-  "useEarpiece": "Pakai speaker telinga",
-  "routeUnavailable": "keluaran suara belum siap",
   "diagnostics": "Info teknis",
   "diagnosticsHint": "Kirim tangkapan layar ini ke admin kalau suara bermasalah.",
   "inVoiceChat": "Kamu ada di voice chat",
@@ -39,17 +24,6 @@
   "@microphoneValue": {
     "placeholders": {
       "status": {
-        "type": "String"
-      }
-    }
-  },
-  "playbackValue": "Suara masuk: {status} · {route}",
-  "@playbackValue": {
-    "placeholders": {
-      "status": {
-        "type": "String"
-      },
-      "route": {
         "type": "String"
       }
     }
@@ -67,13 +41,9 @@
   "audioAttention": "Terhubung, tapi suaranya bermasalah",
   "couldNotConnect": "Gagal terhubung",
   "disconnected": "Terputus",
-  "micMuted": "Mic mati",
   "micPermissionNeeded": "Butuh izin mikrofon",
-  "openMicOn": "Mic terbuka",
-  "pttReady": "Siap, tahan untuk bicara",
+  "openMicOn": "Mic on",
   "micNotCapturing": "Mic belum menangkap suara",
-  "playbackOn": "menyala",
-  "playbackOff": "mati",
   "audioTestActive": "Suara mic kamu sedang diputar balik.",
   "waitingMic": "Menunggu suara dari mic...",
   "usernameRequired": "Isi nama Minecraft kamu",
@@ -147,5 +117,18 @@
   "notInGame": "Kamu belum ada di server. Masuk dulu ke TunderCraft di Minecraft, lalu coba lagi.",
   "webChatDisabled": "Chat dari aplikasi sedang dimatikan di server.",
   "replacedSession": "Akun ini masuk voice chat dari tempat lain.",
-  "serverRestarting": "Server sedang dimatikan atau restart. Coba lagi sebentar lagi."
+  "serverRestarting": "Server sedang dimatikan atau restart. Coba lagi sebentar lagi.",
+  "bubbleTitle": "Ikon di dalam game",
+  "bubbleNeeded": "Izinkan \"Tampil di atas aplikasi lain\", supaya ikon voice muncul saat kamu main Minecraft.",
+  "bubbleReady": "Buka Minecraft, ikon voice muncul otomatis. Pencet untuk sakelar Mic dan Speaker, geser untuk pindah, tarik ke tanda X untuk menutup.",
+  "bubbleEnable": "Nyalakan ikon",
+  "mic": "Mic",
+  "on": "ON",
+  "off": "OFF",
+  "soundOn": "Speaker on",
+  "soundOff": "Speaker off",
+  "micOnHint": "Orang lain mendengar kamu",
+  "micOffHint": "Orang lain tidak mendengar kamu",
+  "soundOnHint": "Kamu mendengar orang lain",
+  "soundOffHint": "Suara orang lain mati, mic ikut mati"
 }

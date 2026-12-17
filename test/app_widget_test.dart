@@ -3,7 +3,6 @@ import 'dart:io' show SocketException;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/gestures.dart' show kPressTimeout;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -52,7 +51,7 @@ void main() {
     },
   );
 
-  for (final action in ['mute', 'ptt release', 'transfer', 'disconnect']) {
+  for (final action in ['mute', 'transfer', 'disconnect']) {
     testWidgets('pending Opus packet is discarded after $action', (
       tester,
     ) async {
@@ -73,21 +72,11 @@ void main() {
         client,
         notification: notification,
       );
-      TestGesture? gesture;
-      if (action == 'ptt release') {
-        await _tapVisible(tester, find.byKey(const Key('openMicSwitch')));
-        final hold = find.byKey(const Key('inlinePtt'));
-        await tester.ensureVisible(hold);
-        gesture = await tester.startGesture(tester.getCenter(hold));
-        await tester.pump(kPressTimeout + const Duration(milliseconds: 1));
-      }
       audio.emit(Uint8List(1920));
       await tester.pump();
       switch (action) {
         case 'mute':
           notification.emit(const CallNotificationAction('mute'));
-        case 'ptt release':
-          await gesture!.up();
         case 'transfer':
           client.packetHandler!({
             'type': 'status',
@@ -345,7 +334,6 @@ void main() {
     expect(find.byKey(const Key('joinButton')), findsOneWidget);
     await tester.ensureVisible(find.byKey(const Key('testAudioButton')));
     await tester.pump();
-    expect(find.byKey(const Key('joinSpeakerToggleButton')), findsOneWidget);
     expect(find.text('idle'), findsNothing);
   });
 
@@ -386,95 +374,12 @@ void main() {
     );
 
     expect(find.text('Suara'), findsWidgets);
-    expect(find.text('Mikrofon'), findsOneWidget);
+    expect(find.byKey(const Key('micSwitch')), findsOneWidget);
 
     await tester.tap(find.text('Chat'));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('chatInput')), findsOneWidget);
-  });
-
-  testWidgets('ptt overlay changes state while pressed', (tester) async {
-    await tester.pumpWidget(
-      TunderVoiceApp(
-        server: 'http://192.168.1.64:24455',
-        initiallyConnected: true,
-        audioBridge: _FakeAudioBridge(),
-        showOpeningSplash: false,
-      ),
-    );
-
-    expect(
-      tester
-          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
-          .value,
-      isTrue,
-    );
-
-    await tester.tap(find.byKey(const Key('openPttButton')));
-    await tester.pumpAndSettle();
-
-    expect(
-      tester
-          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
-          .value,
-      isFalse,
-    );
-    expect(find.text('Mic kamu mati'), findsOneWidget);
-
-    final gesture = await tester.startGesture(
-      tester.getCenter(find.byKey(const Key('pttHoldZone'))),
-    );
-    await tester.pump();
-    expect(find.text('Kamu sedang bicara'), findsOneWidget);
-
-    await gesture.up();
-    await tester.pump();
-    expect(find.text('Mic kamu mati'), findsOneWidget);
-
-    await tester.tap(find.text('Kembali'));
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
-          .value,
-      isTrue,
-    );
-  });
-
-  testWidgets('ptt overlay restores push to talk mode after closing', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      TunderVoiceApp(
-        server: 'http://192.168.1.64:24455',
-        initiallyConnected: true,
-        audioBridge: _FakeAudioBridge(),
-        showOpeningSplash: false,
-      ),
-    );
-
-    await tester.tap(find.byKey(const Key('openMicSwitch')));
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
-          .value,
-      isFalse,
-    );
-
-    await tester.tap(find.byKey(const Key('openPttButton')));
-    await tester.pumpAndSettle();
-    expect(find.text('Mic kamu mati'), findsOneWidget);
-
-    await tester.tap(find.text('Kembali'));
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
-          .value,
-      isFalse,
-    );
   });
 
   testWidgets('diagnostics hides secrets', (tester) async {
@@ -623,10 +528,9 @@ void main() {
     expect(audio.state.micRunning, isFalse);
     expect(notification.updates.last['muted'], isTrue);
 
-    notification.emit(const CallNotificationAction('speaker'));
+    notification.emit(const CallNotificationAction('soundOff'));
     await tester.pumpAndSettle();
-    expect(audio.speakerphoneCalls, contains(true));
-    expect(notification.updates.last['speaker'], isTrue);
+    expect(notification.updates.last['speaker'], isFalse);
 
     notification.emit(
       const CallNotificationAction('reply', message: ' hello '),
@@ -648,101 +552,83 @@ void main() {
     expect(notification.stops, greaterThan(0));
   });
 
-  testWidgets('notification unmute sends while app mode is push to talk', (
-    tester,
-  ) async {
-    final audio = _FakeAudioBridge();
+  testWidgets('sakelar mic dan speaker dari ikon di game', (tester) async {
+    final audio = _FakeAudioBridge()
+      ..codecSupport = const AudioCodecSupport(encoder: true, decoder: true);
     final notification = _FakeCallNotificationBridge();
     final client = _FakeSimpleVoiceClient(
       controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
     );
-    await tester.pumpWidget(
-      TunderVoiceApp(
-        server: 'http://192.168.1.64:24455',
-        audioBridge: audio,
-        notificationBridge: notification,
-        clientFactory: (_) => client,
-        showOpeningSplash: false,
-      ),
-    );
+    await _joinForCodecTest(tester, audio, client, notification: notification);
+    var sent = 0;
+    var heard = 0;
+    Future<void> check(
+      String action, {
+      required bool mic,
+      required bool sound,
+    }) async {
+      notification.emit(CallNotificationAction(action));
+      await tester.pumpAndSettle();
+      expect(notification.updates.last['muted'], !mic, reason: action);
+      expect(notification.updates.last['speaker'], sound, reason: action);
+      expect(audio.state.micRunning, mic, reason: action);
+      client.audioHandler!(_opusFrame());
+      audio.emit(Uint8List(1920));
+      await tester.pumpAndSettle();
+      expect(client.micPackets, hasLength(sent += mic ? 1 : 0));
+      expect(audio.playedPackets, heard += sound ? 1 : 0);
+    }
 
-    await tester.enterText(
-      find.byKey(const Key('usernameField')),
-      'PlayerName',
-    );
-    await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
-    await _tapVisible(tester, find.byKey(const Key('joinButton')));
-
-    await tester.tap(find.byKey(const Key('openMicSwitch')));
-    await tester.pumpAndSettle();
-
-    audio.emit(Uint8List(1920));
-    await tester.pump();
-    expect(client.micPackets, isEmpty);
-
-    notification.emit(const CallNotificationAction('unmute'));
-    await tester.pumpAndSettle();
-    audio.emit(Uint8List(1920));
-    await tester.pump();
-    expect(client.micPackets, hasLength(1));
-
-    notification.emit(const CallNotificationAction('mute'));
-    await tester.pumpAndSettle();
-    audio.emit(Uint8List(1920));
-    await tester.pump();
-    expect(client.micPackets, hasLength(1));
+    await check('mute', mic: false, sound: true);
+    await check('unmute', mic: true, sound: true);
+    await check('soundOff', mic: false, sound: false);
+    await check('soundOn', mic: false, sound: true);
+    await check('soundOff', mic: false, sound: false);
+    await check('unmute', mic: true, sound: true);
   });
 
-  testWidgets('ptt overlay sends while held from muted state', (tester) async {
-    final audio = _FakeAudioBridge();
-    final notification = _FakeCallNotificationBridge();
-    final client = _FakeSimpleVoiceClient(
-      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+  testWidgets('sakelar di aplikasi: speaker off ikut mematikan mic', (
+    tester,
+  ) async {
+    await _joinForCodecTest(
+      tester,
+      _FakeAudioBridge(),
+      _FakeSimpleVoiceClient(
+        controlPacket: {
+          'type': 'status',
+          'message': 'Connected as PlayerName.',
+        },
+      ),
     );
+    bool value(String key) =>
+        tester.widget<SwitchListTile>(find.byKey(Key(key))).value;
+    await _tapVisible(tester, find.byKey(const Key('soundSwitch')));
+    expect([value('micSwitch'), value('soundSwitch')], [false, false]);
+    await _tapVisible(tester, find.byKey(const Key('micSwitch')));
+    expect([value('micSwitch'), value('soundSwitch')], [true, true]);
+  });
+
+  testWidgets('izin ikon diminta, lalu dicek lagi saat kembali', (
+    tester,
+  ) async {
+    final notification = _FakeCallNotificationBridge()..bubble = false;
     await tester.pumpWidget(
       TunderVoiceApp(
-        server: 'http://192.168.1.64:24455',
-        audioBridge: audio,
+        initiallyConnected: true,
+        audioBridge: _FakeAudioBridge(),
         notificationBridge: notification,
-        clientFactory: (_) => client,
         showOpeningSplash: false,
       ),
     );
-
-    await tester.enterText(
-      find.byKey(const Key('usernameField')),
-      'PlayerName',
-    );
-    await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
-    await _tapVisible(tester, find.byKey(const Key('joinButton')));
-
-    final micSwitch = find.widgetWithText(SwitchListTile, 'Mikrofon');
-    await tester.tap(micSwitch);
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(micSwitch).value, isFalse);
-    expect(audio.state.micRunning, isFalse);
+    await _tapVisible(tester, find.byKey(const Key('bubbleButton')));
+    expect(notification.bubbleSettingsOpened, 1);
 
-    await tester.tap(find.byKey(const Key('openPttButton')));
+    notification.bubble = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    final gesture = await tester.startGesture(
-      tester.getCenter(find.byKey(const Key('pttHoldZone'))),
-    );
-    await tester.pump();
-
-    audio.emit(Uint8List(1920));
-    await tester.pump();
-    expect(client.micPackets, hasLength(1));
-
-    await gesture.up();
-    await tester.pump();
-    audio.emit(Uint8List(1920));
-    await tester.pump();
-    expect(client.micPackets, hasLength(1));
-
-    await tester.tap(find.text('Kembali'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(micSwitch).value, isFalse);
-    expect(audio.state.micRunning, isFalse);
+    expect(find.byKey(const Key('bubbleButton')), findsNothing);
   });
 
   testWidgets('join confirmation timeout returns to join screen', (
@@ -857,59 +743,6 @@ void main() {
       FlutterSecureStorage.setMockInitialValues({});
     },
   );
-
-  testWidgets('speaker icon updates audio route from voice tab', (
-    tester,
-  ) async {
-    final audio = _FakeAudioBridge();
-    await tester.pumpWidget(
-      TunderVoiceApp(
-        server: 'http://192.168.1.64:24455',
-        initiallyConnected: true,
-        audioBridge: audio,
-        showOpeningSplash: false,
-      ),
-    );
-
-    final speakerButton = find.byKey(const Key('voiceSpeakerToggleButton'));
-    expect(speakerButton, findsOneWidget);
-    expect(find.text('Suara masuk: mati · Speaker telinga'), findsOneWidget);
-    expect(tester.widget<IconButton>(speakerButton).isSelected, isFalse);
-
-    await tester.tap(speakerButton);
-    await tester.pumpAndSettle();
-
-    expect(audio.speakerphoneCalls, [true]);
-    expect(find.text('Suara masuk: mati · Speaker'), findsOneWidget);
-    expect(tester.widget<IconButton>(speakerButton).isSelected, isTrue);
-
-    await tester.tap(find.byTooltip('Keluar'));
-    await _pumpUntil(tester, () => audio.state.speakerphoneEnabled == false);
-
-    expect(audio.state.speakerphoneEnabled, isFalse);
-    expect(audio.state.audioRoute, 'normal');
-  });
-
-  testWidgets('speaker icon is available with test audio', (tester) async {
-    final audio = _FakeAudioBridge();
-    await tester.pumpWidget(
-      TunderVoiceApp(
-        server: 'http://192.168.1.64:24455',
-        audioBridge: audio,
-        showOpeningSplash: false,
-      ),
-    );
-
-    final speakerButton = find.byKey(const Key('joinSpeakerToggleButton'));
-    await tester.ensureVisible(find.byKey(const Key('testAudioButton')));
-    await tester.pump();
-    expect(speakerButton, findsOneWidget);
-
-    await _tapVisible(tester, speakerButton);
-
-    expect(audio.speakerphoneCalls, [true]);
-    expect(tester.widget<IconButton>(speakerButton).isSelected, isTrue);
-  });
 
   testWidgets('test audio starts local mic monitor and stops cleanly', (
     tester,
@@ -1065,86 +898,6 @@ void main() {
     expect(find.byKey(const Key('joinButton')), findsOneWidget);
   });
 
-  testWidgets(
-    'held PTT requires a fresh press after transfer and cancels in background',
-    (tester) async {
-      final audio = _FakeAudioBridge();
-      final client = _FakeSimpleVoiceClient(
-        controlPacket: {
-          'type': 'status',
-          'message': 'Connected as PlayerName.',
-        },
-      );
-      await tester.pumpWidget(
-        TunderVoiceApp(
-          server: 'http://192.168.1.64:24455',
-          audioBridge: audio,
-          notificationBridge: _FakeCallNotificationBridge(),
-          clientFactory: (_) => client,
-          showOpeningSplash: false,
-        ),
-      );
-      await tester.enterText(
-        find.byKey(const Key('usernameField')),
-        'PlayerName',
-      );
-      await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
-      await _tapVisible(tester, find.byKey(const Key('joinButton')));
-      await _tapVisible(tester, find.byKey(const Key('openPttButton')));
-      final zone = find.byKey(const Key('pttHoldZone'));
-      var gesture = await tester.startGesture(tester.getCenter(zone));
-      await tester.pump();
-      audio.emit(Uint8List(1920));
-      await tester.pump();
-      expect(client.micPackets.length, 1);
-      client.packetHandler!({'type': 'status', 'message': 'Changing server'});
-      await tester.pump();
-      client.packetHandler!({
-        'type': 'status',
-        'message': 'Connected as PlayerName.',
-      });
-      client.packetHandler!({
-        'type': 'capabilities_ack',
-        'selectedMode': 'legacy',
-      });
-      await tester.pump();
-      audio.emit(Uint8List(1920));
-      await tester.pump();
-      expect(client.micPackets.length, 1);
-      await gesture.up();
-      gesture = await tester.startGesture(tester.getCenter(zone));
-      await tester.pump();
-      audio.emit(Uint8List(1920));
-      await tester.pump();
-      expect(client.micPackets.length, 2);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      await tester.pump();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pump();
-      audio.emit(Uint8List(1920));
-      await tester.pump();
-      expect(client.micPackets.length, 2);
-      await gesture.cancel();
-      await tester.tap(find.text('Kembali'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('openMicSwitch')));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.byKey(const Key('inlinePtt')));
-      final inline = await tester.startGesture(
-        tester.getCenter(find.byKey(const Key('inlinePtt'))),
-      );
-      // The scroll view's drag recognizer waits before accepting a hold.
-      await tester.pump(kPressTimeout);
-      audio.emit(Uint8List(1920));
-      await tester.pump();
-      expect(client.micPackets.length, 3);
-      await inline.cancel();
-      audio.emit(Uint8List(1920));
-      await tester.pump();
-      expect(client.micPackets.length, 3);
-    },
-  );
-
   testWidgets('opening splash appears before join screen', (tester) async {
     await tester.pumpWidget(
       const TunderVoiceApp(server: 'http://192.168.1.64:24455'),
@@ -1291,6 +1044,15 @@ class _FakeCallNotificationBridge implements CallNotificationBridge {
     permissionRequests++;
     return true;
   }
+
+  var bubble = true;
+  var bubbleSettingsOpened = 0;
+
+  @override
+  Future<bool> bubbleAllowed() async => bubble;
+
+  @override
+  Future<void> openBubbleSettings() async => bubbleSettingsOpened++;
 
   @override
   Future<void> start({

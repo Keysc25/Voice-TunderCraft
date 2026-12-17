@@ -67,10 +67,6 @@ void main() {
         expect(tester.takeException(), isNull);
         tester.view.resetViewInsets();
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.byKey(const Key('openPttButton')));
-        await tester.tap(find.byKey(const Key('openPttButton')));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('pttHoldZone')), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }
@@ -158,10 +154,6 @@ void main() {
       await capture('voice');
       await tester.tap(find.text('Chat'));
       await capture('chat');
-      await tester.tap(find.byKey(const Key('openMicSwitch')));
-      await tester.ensureVisible(find.byKey(const Key('openPttButton')));
-      await tester.tap(find.byKey(const Key('openPttButton')));
-      await capture('ptt');
     });
   }
 }

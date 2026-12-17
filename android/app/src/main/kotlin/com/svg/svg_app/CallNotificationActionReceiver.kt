@@ -10,8 +10,8 @@ class CallNotificationActionReceiver : BroadcastReceiver() {
         when (intent.action) {
             CallNotificationService.ACTION_MUTE -> NotificationActionBus.send("mute")
             CallNotificationService.ACTION_UNMUTE -> NotificationActionBus.send("unmute")
-            CallNotificationService.ACTION_SPEAKER -> NotificationActionBus.send("speaker")
-            CallNotificationService.ACTION_EARPIECE -> NotificationActionBus.send("earpiece")
+            CallNotificationService.ACTION_SOUND_ON -> NotificationActionBus.send("soundOn")
+            CallNotificationService.ACTION_SOUND_OFF -> NotificationActionBus.send("soundOff")
             CallNotificationService.ACTION_HANG_UP -> NotificationActionBus.send("hangUp")
             CallNotificationService.ACTION_REPLY -> {
                 val text = RemoteInput.getResultsFromIntent(intent)
