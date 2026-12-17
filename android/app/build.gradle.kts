@@ -28,11 +28,14 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        ndk {
-            // Flutter's defaults also admit plugin libraries for other architectures.
-            abiFilters.clear()
-            abiFilters.add("arm64-v8a")
-            abiFilters.add("armeabi-v7a")
+        // --split-per-abi sudah memilih arsitekturnya sendiri.
+        if (!project.hasProperty("split-per-abi")) {
+            ndk {
+                // Flutter's defaults also admit plugin libraries for other architectures.
+                abiFilters.clear()
+                abiFilters.add("arm64-v8a")
+                abiFilters.add("armeabi-v7a")
+            }
         }
     }
 

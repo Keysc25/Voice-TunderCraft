@@ -12,7 +12,7 @@ Butuh Flutter 3.50.3, JDK 21, dan Android SDK. Kunci tanda tangan tidak ada di r
 
 ```
 flutter test
-flutter build apk --release
+flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm
 ```
 
 ## Lisensi
