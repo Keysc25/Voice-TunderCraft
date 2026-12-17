@@ -1,0 +1,71 @@
+# Local tooling and agent state
+.agents/
+.codex/
+
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+*.tmp
+*.bak
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history/
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IDE/editor state
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Flutter/Dart/Pub generated files
+**/doc/api/
+.dart_tool/
+lib/l10n/generated/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub-preload-cache/
+.pub/
+build/
+**/build/
+coverage/
+
+# Android generated/local files
+.gradle/
+android/.gradle/
+android/local.properties
+android/app/debug/
+android/app/profile/
+android/app/release/
+android/**/GeneratedPluginRegistrant.java
+android/**/captures/
+
+# Release artifacts
+*.apk
+*.aab
+*.apks
+
+# Symbolication and obfuscation artifacts
+app.*.symbols
+app.*.map.json
+
+# Signing, secrets, and local environment files
+.env
+.env.*
+*.jks
+*.keystore
+key.properties
+android/key.properties
+
+# Kunci tanda tangan
+*.p12
+voice-tundercraft-signing/

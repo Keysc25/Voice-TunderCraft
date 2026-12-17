@@ -1,0 +1,151 @@
+{
+  "@@locale": "id",
+  "joinTitle": "Masuk Voice Chat",
+  "username": "Nama di Minecraft",
+  "password": "Password voice",
+  "join": "Masuk",
+  "leave": "Keluar",
+  "connecting": "Menghubungkan",
+  "cancel": "Batal",
+  "rememberPassword": "Ingat password",
+  "showPassword": "Lihat password",
+  "hidePassword": "Sembunyikan password",
+  "testAudio": "Tes suara",
+  "stopAudioTest": "Stop tes suara",
+  "voice": "Suara",
+  "chat": "Chat",
+  "microphone": "Mikrofon",
+  "mute": "Matikan mic",
+  "unmute": "Nyalakan mic",
+  "muted": "Mati",
+  "unmuted": "Menyala",
+  "openMic": "Mic selalu terbuka",
+  "pttOnly": "Matikan kalau mau tekan untuk bicara",
+  "holdToTalk": "Tahan untuk bicara",
+  "fullscreenPtt": "Tombol bicara layar penuh",
+  "back": "Kembali",
+  "talking": "Kamu sedang bicara",
+  "micOff": "Mic kamu mati",
+  "pttAccessibleHint": "Tahan untuk bicara. Dengan pembaca layar, ketuk untuk mulai atau berhenti bicara.",
+  "speaker": "Speaker",
+  "earpiece": "Speaker telinga",
+  "useSpeaker": "Pakai speaker",
+  "useEarpiece": "Pakai speaker telinga",
+  "routeUnavailable": "keluaran suara belum siap",
+  "diagnostics": "Info teknis",
+  "diagnosticsHint": "Kirim tangkapan layar ini ke admin kalau suara bermasalah.",
+  "inVoiceChat": "Kamu ada di voice chat",
+  "microphoneValue": "Mikrofon: {status}",
+  "@microphoneValue": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "playbackValue": "Suara masuk: {status} · {route}",
+  "@playbackValue": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      },
+      "route": {
+        "type": "String"
+      }
+    }
+  },
+  "serverChat": "Chat server muncul di sini",
+  "writeMessage": "Tulis pesan",
+  "send": "Kirim",
+  "messageSent": "Pesan terkirim",
+  "ready": "Siap terhubung",
+  "connectingStatus": "Menghubungkan ke server...",
+  "signedIn": "Sudah masuk",
+  "connected": "Terhubung",
+  "changingServer": "Pindah server",
+  "transferHint": "Suara dan chat lanjut lagi setelah server berikutnya siap.",
+  "audioAttention": "Terhubung, tapi suaranya bermasalah",
+  "couldNotConnect": "Gagal terhubung",
+  "disconnected": "Terputus",
+  "micMuted": "Mic mati",
+  "micPermissionNeeded": "Butuh izin mikrofon",
+  "openMicOn": "Mic terbuka",
+  "pttReady": "Siap, tahan untuk bicara",
+  "micNotCapturing": "Mic belum menangkap suara",
+  "playbackOn": "menyala",
+  "playbackOff": "mati",
+  "audioTestActive": "Suara mic kamu sedang diputar balik.",
+  "waitingMic": "Menunggu suara dari mic...",
+  "usernameRequired": "Isi nama Minecraft kamu",
+  "passwordRequired": "Isi password voice kamu",
+  "invalidAddress": "Alamat server voice di aplikasi ini bermasalah. Coba perbarui aplikasinya.",
+  "invalidDiscovery": "Info server voice tidak terbaca. Lapor admin di Discord.",
+  "earlyClose": "Server menutup sambungan sebelum voice chat dimulai. Coba lagi sebentar lagi.",
+  "secureConnectionError": "Sambungan aman ke server gagal. Cek jam dan tanggal HP kamu, lalu coba lagi.",
+  "connectionError": "Server voice belum bisa dihubungi. Mungkin server sedang restart, coba lagi sebentar lagi.",
+  "loginRejected": "Nama atau password salah. Belum punya password? Ketik /svg pswd di dalam game.",
+  "updateRequired": "Versi aplikasi ini sudah tidak cocok dengan server. Perbarui aplikasinya.",
+  "joinTimeout": "Server tidak membalas login. Coba lagi.",
+  "serverDisconnected": "Server memutus kamu: {reason}",
+  "@serverDisconnected": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "unsupportedAudio": "HP ini belum bisa memutar format suara dari server.",
+  "micDenied": "Izin mikrofon ditolak. Kamu masih bisa mendengar dan memakai chat.",
+  "micStartError": "Mikrofon tidak bisa dinyalakan.",
+  "micReadError": "Mikrofon tiba-tiba berhenti.",
+  "playbackError": "Suara tidak bisa diputar.",
+  "routeError": "HP ini tidak bisa mengganti keluaran suara.",
+  "notificationTitle": "Terhubung ke {server}",
+  "@notificationTitle": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceActive": "Voice chat aktif",
+  "hangUp": "Keluar",
+  "notificationChannel": "Voice chat",
+  "notificationChannelDescription": "Tombol kontrol saat voice chat aktif",
+  "user": "pemain",
+  "opusMicUnavailable": "Server meminta suara format Opus, tapi HP ini tidak mendukungnya.",
+  "audioNegotiationTimeout": "Server tidak mengonfirmasi format mic. Keluar lalu masuk lagi.",
+  "opusMicFailed": "Format Opus gagal. Mencoba format lain.",
+  "reconnecting": "Sambungan terputus. Menyambung lagi...",
+  "connectionLost": "Sambungan terputus dan tidak bisa disambung lagi.",
+  "noInternet": "Tidak ada internet. Cek Wi-Fi atau data seluler, lalu coba lagi.",
+  "clientTypeBlocked": "Server sedang tidak menerima aplikasi ini. Lapor admin di Discord.",
+  "editionBedrock": "Bedrock (HP)",
+  "editionJava": "Java (PC)",
+  "loginAs": "Masuk sebagai {username}",
+  "@loginAs": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "howTitle": "Belum punya password voice?",
+  "howStep1": "Masuk ke server TunderCraft di Minecraft.",
+  "howStep2": "Ketik /svg pswd di chat, lalu buat password 8 sampai 32 karakter. Pakai huruf kecil dan angka saja.",
+  "howStep3": "Tetap di dalam game, lalu masuk lewat aplikasi ini.",
+  "store": "Toko",
+  "vote": "Vote",
+  "discord": "Discord",
+  "linkError": "Tautan tidak bisa dibuka.",
+  "about": "Tentang",
+  "aboutText": "Aplikasi voice chat untuk pemain server TunderCraft SMP. Aplikasi ini tidak dibuat atau didukung oleh Mojang maupun Microsoft.",
+  "aboutCredits": "Dibuat dari Svg-App karya Pbarrera813 dan SimpleVoice-Geyser karya TheodoreMeyer, dengan lisensi MIT.",
+  "licenses": "Lihat lisensi",
+  "close": "Tutup",
+  "tooManyAttempts": "Terlalu banyak salah password. Buat password baru di game dengan /svg pswd.",
+  "notInGame": "Kamu belum ada di server. Masuk dulu ke TunderCraft di Minecraft, lalu coba lagi.",
+  "webChatDisabled": "Chat dari aplikasi sedang dimatikan di server.",
+  "replacedSession": "Akun ini masuk voice chat dari tempat lain.",
+  "serverRestarting": "Server sedang dimatikan atau restart. Coba lagi sebentar lagi."
+}

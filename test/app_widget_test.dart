@@ -1,0 +1,1484 @@
+import 'dart:async';
+import 'dart:io' show SocketException;
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show kPressTimeout;
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tundercraft_voice/main.dart';
+import 'package:tundercraft_voice/src/audio/audio_bridge.dart';
+import 'package:tundercraft_voice/src/notification/call_notification_bridge.dart';
+import 'package:tundercraft_voice/src/protocol/simple_voice_client.dart';
+import 'package:tundercraft_voice/src/server_config.dart';
+
+void main() {
+  // Layar HP tinggi; layar kecil diuji di ui_layout_test.dart.
+  setUp(() {
+    final view = TestWidgetsFlutterBinding.ensureInitialized()
+        .platformDispatcher
+        .views
+        .first;
+    view.devicePixelRatio = 1;
+    view.physicalSize = const Size(412, 1500);
+    addTearDown(view.reset);
+  });
+
+  testWidgets(
+    'Opus microphone waits for acknowledgement and sends encoded packets',
+    (tester) async {
+      final audio = _FakeAudioBridge()
+        ..codecSupport = const AudioCodecSupport(encoder: true, decoder: true);
+      final client = _FakeSimpleVoiceClient(
+        controlPacket: {
+          'type': 'status',
+          'message': 'Connected as PlayerName.',
+        },
+      )..acknowledge = false;
+      await _joinForCodecTest(tester, audio, client);
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets, isEmpty);
+      client.packetHandler!({
+        'type': 'capabilities_ack',
+        'selectedMode': 'svg-v2',
+        'selectedMicFormat': 'opus',
+      });
+      audio.emit(Uint8List(1920));
+      await tester.pumpAndSettle();
+      expect(client.micPackets.single, [0xf8, 0xff, 0xfe]);
+      expect(client.capabilitiesSent, 1);
+    },
+  );
+
+  for (final action in ['mute', 'ptt release', 'transfer', 'disconnect']) {
+    testWidgets('pending Opus packet is discarded after $action', (
+      tester,
+    ) async {
+      final encoded = Completer<Uint8List?>();
+      final audio = _FakeAudioBridge()
+        ..codecSupport = const AudioCodecSupport(encoder: true, decoder: true)
+        ..encodeResult = () => encoded.future;
+      final notification = _FakeCallNotificationBridge();
+      final client = _FakeSimpleVoiceClient(
+        controlPacket: {
+          'type': 'status',
+          'message': 'Connected as PlayerName.',
+        },
+      );
+      await _joinForCodecTest(
+        tester,
+        audio,
+        client,
+        notification: notification,
+      );
+      TestGesture? gesture;
+      if (action == 'ptt release') {
+        await _tapVisible(tester, find.byKey(const Key('openMicSwitch')));
+        final hold = find.byKey(const Key('inlinePtt'));
+        await tester.ensureVisible(hold);
+        gesture = await tester.startGesture(tester.getCenter(hold));
+        await tester.pump(kPressTimeout + const Duration(milliseconds: 1));
+      }
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      switch (action) {
+        case 'mute':
+          notification.emit(const CallNotificationAction('mute'));
+        case 'ptt release':
+          await gesture!.up();
+        case 'transfer':
+          client.packetHandler!({
+            'type': 'status',
+            'message': 'Changing server',
+          });
+        case 'disconnect':
+          notification.emit(const CallNotificationAction('hangUp'));
+      }
+      await tester.pumpAndSettle();
+      encoded.complete(Uint8List.fromList([0xf8, 0xff, 0xfe]));
+      await tester.pumpAndSettle();
+      expect(client.micPackets, isEmpty);
+    });
+  }
+
+  testWidgets(
+    'Opus encoder failure renegotiates PCM and waits for acknowledgement',
+    (tester) async {
+      final audio = _FakeAudioBridge()
+        ..codecSupport = const AudioCodecSupport(encoder: true, decoder: true)
+        ..encodeResult = () async =>
+            throw PlatformException(code: 'codec_error');
+      final client = _FakeSimpleVoiceClient(
+        controlPacket: {
+          'type': 'status',
+          'message': 'Connected as PlayerName.',
+        },
+      );
+      await _joinForCodecTest(tester, audio, client);
+      client.acknowledge = false;
+      audio.emit(Uint8List(1920));
+      await tester.pumpAndSettle();
+      expect(client.capabilitiesSent, 2);
+      expect(client.micPackets, isEmpty);
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets, isEmpty);
+      client.packetHandler!({
+        'type': 'capabilities_ack',
+        'selectedMode': 'legacy',
+        'selectedMicFormat': 'pcm16le',
+      });
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets.single.length, 1920);
+    },
+  );
+  testWidgets('silent Opus encoder renegotiates PCM after 50 empty packets', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge()
+      ..codecSupport = const AudioCodecSupport(encoder: true, decoder: true)
+      ..encodeResult = () async => null;
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+    );
+    await _joinForCodecTest(tester, audio, client);
+    for (var i = 0; i < 49; i++) {
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+    }
+    expect(client.capabilitiesSent, 1);
+    audio.emit(Uint8List(1920));
+    await tester.pump();
+    expect(client.capabilitiesSent, 2);
+    expect(client.lastOpusDecoder, true);
+  });
+
+  testWidgets('silent Opus decoder renegotiates legacy after 50 empty frames', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge()
+      ..codecSupport = const AudioCodecSupport(encoder: true, decoder: true)
+      ..silentDecoder = true;
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+    );
+    await _joinForCodecTest(tester, audio, client);
+    for (var i = 0; i < 49; i++) {
+      client.audioHandler!(_opusFrame());
+      await tester.pump();
+    }
+    expect(client.capabilitiesSent, 1);
+    client.audioHandler!(_opusFrame());
+    await tester.pump();
+    expect(client.capabilitiesSent, 2);
+    expect(client.lastOpusDecoder, false);
+  });
+
+  testWidgets('dropped call reconnects with a new join and gives up after 5', (
+    tester,
+  ) async {
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+    );
+    await _joinForCodecTest(tester, _FakeAudioBridge(), client);
+    client.closeHandler!(1006, '');
+    await tester.pump();
+    expect(find.text('Sambungan terputus. Menyambung lagi...'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(client.connects, 2);
+    expect(client.capabilitiesSent, 2);
+
+    client.controlPacket = null;
+    client.closeHandler!(1006, '');
+    for (final seconds in [2, 4, 8, 15]) {
+      await tester.pump(Duration(seconds: seconds));
+      await tester.pump();
+      client.closeHandler!(1006, '');
+    }
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pump();
+    expect(client.connects, 7);
+    client.closeHandler!(1006, '');
+    await tester.pump(const Duration(seconds: 30));
+    expect(client.connects, 7);
+    expect(find.byKey(const Key('joinButton')), findsOneWidget);
+  });
+
+  for (final scenario in ['fatal packet', 'closed 4004', 'never joined']) {
+    testWidgets('no reconnect after $scenario', (tester) async {
+      final client = _FakeSimpleVoiceClient(
+        controlPacket: scenario == 'never joined'
+            ? null
+            : {'type': 'status', 'message': 'Connected as PlayerName.'},
+      );
+      await _joinForCodecTest(tester, _FakeAudioBridge(), client);
+      if (scenario == 'fatal packet') {
+        client.packetHandler!({
+          'type': 'error',
+          'fatal': true,
+          'message': 'Access denied: nope',
+        });
+      }
+      client.closeHandler!(
+        scenario == 'closed 4004' ? 4004 : 1006,
+        scenario == 'closed 4004' ? 'Opus microphone audio required' : '',
+      );
+      await tester.pump(const Duration(seconds: 30));
+      expect(client.connects, 1);
+    });
+  }
+
+  for (final online in [false, true]) {
+    testWidgets('failed host lookup ${online ? 'with' : 'without'} internet', (
+      tester,
+    ) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final client = _FakeSimpleVoiceClient()
+        ..connectError = const SocketException(
+          "Failed host lookup: 'voice.example.com'",
+        );
+      await tester.pumpWidget(
+        TunderVoiceApp(
+          server: 'http://192.168.1.64:24455',
+          audioBridge: _FakeAudioBridge(),
+          clientFactory: (_) => client,
+          internetProbe: () async => online,
+          showOpeningSplash: false,
+        ),
+      );
+      await tester.enterText(
+        find.byKey(const Key('usernameField')),
+        'PlayerName',
+      );
+      await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+      await _tapVisible(tester, find.byKey(const Key('joinButton')));
+      await tester.pump();
+      expect(
+        find.text(
+          online
+              ? 'Server voice belum bisa dihubungi. Mungkin server sedang restart, coba lagi sebentar lagi.'
+              : 'Tidak ada internet. Cek Wi-Fi atau data seluler, lalu coba lagi.',
+        ),
+        findsOneWidget,
+      );
+    });
+  }
+
+  testWidgets('blocked client type shows a clear message', (tester) async {
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+    );
+    await _joinForCodecTest(tester, _FakeAudioBridge(), client);
+    client.closeHandler!(4005, 'unsupported_client_type');
+    await tester.pump();
+    expect(
+      find.text(
+        'Server sedang tidak menerima aplikasi ini. Lapor admin di Discord.',
+      ),
+      findsOneWidget,
+    );
+    expect(client.connects, 1);
+  });
+
+  testWidgets('received svg-v2 frames reach the open diagnostics sheet', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge()
+      ..codecSupport = const AudioCodecSupport(encoder: true, decoder: true);
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+    );
+    await _joinForCodecTest(tester, audio, client);
+    await tester.tap(find.byKey(const Key('diagnosticsButton')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('svg-v2 frames: 0'), findsOneWidget);
+    for (var i = 0; i < 3; i++) {
+      client.audioHandler!(_opusFrame());
+      await tester.pump();
+    }
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('svg-v2 frames: 3'), findsOneWidget);
+    expect(audio.playedPackets, 3);
+  });
+
+  testWidgets('open diagnostics sheet follows negotiated formats', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge()
+      ..codecSupport = const AudioCodecSupport(encoder: true, decoder: true);
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+    )..acknowledge = false;
+    await _joinForCodecTest(tester, audio, client);
+    await tester.tap(find.byKey(const Key('diagnosticsButton')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Microphone format: pcm16le'), findsOneWidget);
+    client.packetHandler!({
+      'type': 'capabilities_ack',
+      'selectedMode': 'svg-v2',
+      'selectedMicFormat': 'opus',
+    });
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('Microphone format: opus'), findsOneWidget);
+    expect(find.textContaining('Audio: svg-v2'), findsOneWidget);
+  });
+
+  testWidgets('join screen shows server and credential controls', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        showOpeningSplash: false,
+      ),
+    );
+
+    expect(find.bySemanticsLabel(serverName), findsOneWidget);
+    expect(find.byKey(const Key('howToCard')), findsOneWidget);
+    expect(find.byKey(const Key('usernameField')), findsOneWidget);
+    expect(find.byKey(const Key('passwordField')), findsOneWidget);
+    expect(find.byKey(const Key('passwordVisibilityButton')), findsOneWidget);
+    expect(find.byKey(const Key('joinButton')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('testAudioButton')));
+    await tester.pump();
+    expect(find.byKey(const Key('joinSpeakerToggleButton')), findsOneWidget);
+    expect(find.text('idle'), findsNothing);
+  });
+
+  testWidgets('password eye toggles password visibility', (tester) async {
+    await tester.pumpWidget(
+      const TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        showOpeningSplash: false,
+      ),
+    );
+
+    var passwordField = tester.widget<TextField>(
+      find.byKey(const Key('passwordField')),
+    );
+    expect(passwordField.obscureText, isTrue);
+    expect(find.byTooltip('Lihat password'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('passwordVisibilityButton')));
+    await tester.pumpAndSettle();
+
+    passwordField = tester.widget<TextField>(
+      find.byKey(const Key('passwordField')),
+    );
+    expect(passwordField.obscureText, isFalse);
+    expect(find.byTooltip('Sembunyikan password'), findsOneWidget);
+  });
+
+  testWidgets('joined shell switches between voice and chat tabs', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        initiallyConnected: true,
+        audioBridge: _FakeAudioBridge(),
+        showOpeningSplash: false,
+      ),
+    );
+
+    expect(find.text('Suara'), findsWidgets);
+    expect(find.text('Mikrofon'), findsOneWidget);
+
+    await tester.tap(find.text('Chat'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('chatInput')), findsOneWidget);
+  });
+
+  testWidgets('ptt overlay changes state while pressed', (tester) async {
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        initiallyConnected: true,
+        audioBridge: _FakeAudioBridge(),
+        showOpeningSplash: false,
+      ),
+    );
+
+    expect(
+      tester
+          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
+          .value,
+      isTrue,
+    );
+
+    await tester.tap(find.byKey(const Key('openPttButton')));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
+          .value,
+      isFalse,
+    );
+    expect(find.text('Mic kamu mati'), findsOneWidget);
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('pttHoldZone'))),
+    );
+    await tester.pump();
+    expect(find.text('Kamu sedang bicara'), findsOneWidget);
+
+    await gesture.up();
+    await tester.pump();
+    expect(find.text('Mic kamu mati'), findsOneWidget);
+
+    await tester.tap(find.text('Kembali'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
+          .value,
+      isTrue,
+    );
+  });
+
+  testWidgets('ptt overlay restores push to talk mode after closing', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        initiallyConnected: true,
+        audioBridge: _FakeAudioBridge(),
+        showOpeningSplash: false,
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('openMicSwitch')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
+          .value,
+      isFalse,
+    );
+
+    await tester.tap(find.byKey(const Key('openPttButton')));
+    await tester.pumpAndSettle();
+    expect(find.text('Mic kamu mati'), findsOneWidget);
+
+    await tester.tap(find.text('Kembali'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<SwitchListTile>(find.byKey(const Key('openMicSwitch')))
+          .value,
+      isFalse,
+    );
+  });
+
+  testWidgets('diagnostics hides secrets', (tester) async {
+    final audio = _FakeAudioBridge(
+      audioDebugInfo: 'Audio Devtools\nNative audio mode: normal',
+    );
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        initiallyConnected: true,
+        audioBridge: audio,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('diagnosticsButton')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('password'), findsNothing);
+    expect(find.textContaining('WebSocket'), findsOneWidget);
+    expect(find.textContaining('voice.example.com'), findsNothing);
+    expect(find.textContaining('Audio Devtools'), findsOneWidget);
+    expect(find.textContaining('Native audio mode: normal'), findsOneWidget);
+    expect(find.textContaining('Build'), findsNothing);
+  });
+
+  testWidgets('invalid server url shows user-facing connection error', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const TunderVoiceApp(server: 'ftp://host', showOpeningSplash: false),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('usernameField')),
+      'PlayerName',
+    );
+    await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+    final joinButton = find.byKey(const Key('joinButton'));
+    await tester.ensureVisible(joinButton);
+    await tester.pump();
+    await tester.tap(joinButton);
+    await tester.pump();
+
+    expect(
+      find.text(
+        'Alamat server voice di aplikasi ini bermasalah. Coba perbarui aplikasinya.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('empty join fields show inline validation errors', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        showOpeningSplash: false,
+      ),
+    );
+
+    final joinButton = find.byKey(const Key('joinButton'));
+    await tester.ensureVisible(joinButton);
+    await tester.pump();
+    await tester.tap(joinButton);
+    await tester.pump();
+
+    expect(find.text('Isi nama Minecraft kamu'), findsOneWidget);
+    expect(find.text('Isi password voice kamu'), findsOneWidget);
+    expect(
+      find.text('Enter the server, username, and password to join.'),
+      findsNothing,
+    );
+    expect(find.text('fatalError'), findsNothing);
+  });
+
+  testWidgets('connected status opens joined shell and sends capabilities', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge();
+    final notification = _FakeCallNotificationBridge();
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {
+        'type': ' STATUS ',
+        'message': 'Connected as PlayerName.',
+      },
+    );
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: audio,
+        notificationBridge: notification,
+        clientFactory: (_) => client,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('usernameField')),
+      'PlayerName',
+    );
+    await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+    await _tapVisible(tester, find.byKey(const Key('joinButton')));
+
+    expect(find.text('Kamu ada di voice chat'), findsOneWidget);
+    expect(find.text('Menghubungkan'), findsNothing);
+    expect(client.capabilitiesSent, 1);
+    expect(notification.permissionRequests, 1);
+    expect(notification.starts, hasLength(1));
+    expect(notification.starts.last['server'], serverName);
+
+    audio.emit(Uint8List(1920));
+    await tester.pump();
+
+    expect(client.micPackets, hasLength(1));
+  });
+
+  testWidgets('notification actions control call state and chat', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge();
+    final notification = _FakeCallNotificationBridge();
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+    );
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: audio,
+        notificationBridge: notification,
+        clientFactory: (_) => client,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('usernameField')),
+      'PlayerName',
+    );
+    await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+    await _tapVisible(tester, find.byKey(const Key('joinButton')));
+
+    notification.emit(const CallNotificationAction('mute'));
+    await tester.pumpAndSettle();
+    expect(audio.state.micRunning, isFalse);
+    expect(notification.updates.last['muted'], isTrue);
+
+    notification.emit(const CallNotificationAction('speaker'));
+    await tester.pumpAndSettle();
+    expect(audio.speakerphoneCalls, contains(true));
+    expect(notification.updates.last['speaker'], isTrue);
+
+    notification.emit(
+      const CallNotificationAction('reply', message: ' hello '),
+    );
+    await tester.pumpAndSettle();
+    expect(client.chatMessages, ['hello']);
+    expect(notification.updates.last['transientStatus'], 'Pesan terkirim');
+
+    notification.emit(const CallNotificationAction('reply', message: '   '));
+    await tester.pumpAndSettle();
+    expect(client.chatMessages, ['hello']);
+
+    notification.emit(const CallNotificationAction('hangUp'));
+    await _pumpUntil(
+      tester,
+      () => client.disconnected && notification.stops > 0,
+    );
+    expect(client.disconnected, isTrue);
+    expect(notification.stops, greaterThan(0));
+  });
+
+  testWidgets('notification unmute sends while app mode is push to talk', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge();
+    final notification = _FakeCallNotificationBridge();
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+    );
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: audio,
+        notificationBridge: notification,
+        clientFactory: (_) => client,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('usernameField')),
+      'PlayerName',
+    );
+    await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+    await _tapVisible(tester, find.byKey(const Key('joinButton')));
+
+    await tester.tap(find.byKey(const Key('openMicSwitch')));
+    await tester.pumpAndSettle();
+
+    audio.emit(Uint8List(1920));
+    await tester.pump();
+    expect(client.micPackets, isEmpty);
+
+    notification.emit(const CallNotificationAction('unmute'));
+    await tester.pumpAndSettle();
+    audio.emit(Uint8List(1920));
+    await tester.pump();
+    expect(client.micPackets, hasLength(1));
+
+    notification.emit(const CallNotificationAction('mute'));
+    await tester.pumpAndSettle();
+    audio.emit(Uint8List(1920));
+    await tester.pump();
+    expect(client.micPackets, hasLength(1));
+  });
+
+  testWidgets('ptt overlay sends while held from muted state', (tester) async {
+    final audio = _FakeAudioBridge();
+    final notification = _FakeCallNotificationBridge();
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {'type': 'status', 'message': 'Connected as PlayerName.'},
+    );
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: audio,
+        notificationBridge: notification,
+        clientFactory: (_) => client,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('usernameField')),
+      'PlayerName',
+    );
+    await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+    await _tapVisible(tester, find.byKey(const Key('joinButton')));
+
+    final micSwitch = find.widgetWithText(SwitchListTile, 'Mikrofon');
+    await tester.tap(micSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(micSwitch).value, isFalse);
+    expect(audio.state.micRunning, isFalse);
+
+    await tester.tap(find.byKey(const Key('openPttButton')));
+    await tester.pumpAndSettle();
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('pttHoldZone'))),
+    );
+    await tester.pump();
+
+    audio.emit(Uint8List(1920));
+    await tester.pump();
+    expect(client.micPackets, hasLength(1));
+
+    await gesture.up();
+    await tester.pump();
+    audio.emit(Uint8List(1920));
+    await tester.pump();
+    expect(client.micPackets, hasLength(1));
+
+    await tester.tap(find.text('Kembali'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(micSwitch).value, isFalse);
+    expect(audio.state.micRunning, isFalse);
+  });
+
+  testWidgets('join confirmation timeout returns to join screen', (
+    tester,
+  ) async {
+    final client = _FakeSimpleVoiceClient();
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: _FakeAudioBridge(),
+        clientFactory: (_) => client,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('usernameField')),
+      'PlayerName',
+    );
+    await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+    final joinButton = find.byKey(const Key('joinButton'));
+    await tester.ensureVisible(joinButton);
+    await tester.pump();
+    await tester.tap(joinButton);
+    await tester.pump();
+
+    expect(find.text('Menghubungkan'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 9));
+
+    expect(find.text('Masuk'), findsOneWidget);
+    expect(client.disconnected, isTrue);
+    expect(
+      find.text('Server tidak membalas login. Coba lagi.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('server auth error clears connecting state', (tester) async {
+    final client = _FakeSimpleVoiceClient(
+      controlPacket: {
+        'type': 'ERROR',
+        'message': 'Authentication failed: bad password.',
+      },
+    );
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: _FakeAudioBridge(),
+        clientFactory: (_) => client,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('usernameField')),
+      'PlayerName',
+    );
+    await tester.enterText(find.byKey(const Key('passwordField')), 'wrong');
+    final joinButton = find.byKey(const Key('joinButton'));
+    await tester.ensureVisible(joinButton);
+    await tester.pump();
+    await tester.tap(joinButton);
+    await tester.pump();
+
+    expect(find.text('Masuk'), findsOneWidget);
+    expect(find.text('Menghubungkan'), findsNothing);
+    expect(
+      find.text(
+        'Nama atau password salah. Belum punya password? Ketik /svg pswd di dalam game.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+    'final compatibility rejection is localized and unknown server text is preserved',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({'preferred_language': 'es'});
+      final client = _FakeSimpleVoiceClient();
+      await tester.pumpWidget(
+        TunderVoiceApp(
+          server: 'http://192.168.1.64:24455',
+          audioBridge: _FakeAudioBridge(),
+          clientFactory: (_) => client,
+          showOpeningSplash: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('usernameField')),
+        'PlayerName',
+      );
+      await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+      await _tapVisible(tester, find.byKey(const Key('joinButton')));
+      client.packetHandler!({
+        'type': 'error',
+        'message':
+            'This app version is not compatible with this server. Update the app.',
+      });
+      await tester.pump();
+      expect(find.textContaining('Perbarui aplikasinya.'), findsOneWidget);
+      client.packetHandler!({
+        'type': 'error',
+        'message': 'Unknown proxy authentication configuration error',
+      });
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Unknown proxy authentication configuration error'),
+        findsOneWidget,
+      );
+      FlutterSecureStorage.setMockInitialValues({});
+    },
+  );
+
+  testWidgets('speaker icon updates audio route from voice tab', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge();
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        initiallyConnected: true,
+        audioBridge: audio,
+        showOpeningSplash: false,
+      ),
+    );
+
+    final speakerButton = find.byKey(const Key('voiceSpeakerToggleButton'));
+    expect(speakerButton, findsOneWidget);
+    expect(find.text('Suara masuk: mati · Speaker telinga'), findsOneWidget);
+    expect(tester.widget<IconButton>(speakerButton).isSelected, isFalse);
+
+    await tester.tap(speakerButton);
+    await tester.pumpAndSettle();
+
+    expect(audio.speakerphoneCalls, [true]);
+    expect(find.text('Suara masuk: mati · Speaker'), findsOneWidget);
+    expect(tester.widget<IconButton>(speakerButton).isSelected, isTrue);
+
+    await tester.tap(find.byTooltip('Keluar'));
+    await _pumpUntil(tester, () => audio.state.speakerphoneEnabled == false);
+
+    expect(audio.state.speakerphoneEnabled, isFalse);
+    expect(audio.state.audioRoute, 'normal');
+  });
+
+  testWidgets('speaker icon is available with test audio', (tester) async {
+    final audio = _FakeAudioBridge();
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: audio,
+        showOpeningSplash: false,
+      ),
+    );
+
+    final speakerButton = find.byKey(const Key('joinSpeakerToggleButton'));
+    await tester.ensureVisible(find.byKey(const Key('testAudioButton')));
+    await tester.pump();
+    expect(speakerButton, findsOneWidget);
+
+    await _tapVisible(tester, speakerButton);
+
+    expect(audio.speakerphoneCalls, [true]);
+    expect(tester.widget<IconButton>(speakerButton).isSelected, isTrue);
+  });
+
+  testWidgets('test audio starts local mic monitor and stops cleanly', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge();
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: audio,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await _tapVisible(tester, find.byKey(const Key('testAudioButton')));
+
+    expect(find.text('Stop tes suara'), findsOneWidget);
+    expect(audio.state.micRunning, isTrue);
+    expect(audio.state.playbackRunning, isTrue);
+
+    audio.emit(Uint8List(1920));
+    await _pumpUntilFound(
+      tester,
+      find.text('Suara mic kamu sedang diputar balik.'),
+    );
+
+    expect(find.text('Suara mic kamu sedang diputar balik.'), findsOneWidget);
+    expect(audio.playedPackets, 1);
+
+    await _tapVisible(tester, find.byKey(const Key('testAudioButton')));
+
+    expect(find.text('Tes suara'), findsOneWidget);
+    expect(audio.state.micRunning, isFalse);
+    expect(audio.state.playbackRunning, isFalse);
+  });
+
+  testWidgets('denied mic permission shows human audio message', (
+    tester,
+  ) async {
+    final audio = _FakeAudioBridge(permissionGranted: false);
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: audio,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await _tapVisible(tester, find.byKey(const Key('testAudioButton')));
+
+    await _pumpUntilFound(tester, find.textContaining('Izin mikrofon ditolak'));
+    expect(find.text('degraded'), findsNothing);
+    expect(find.textContaining('Izin mikrofon ditolak'), findsWidgets);
+    expect(audio.state.micPermissionGranted, isFalse);
+  });
+
+  testWidgets(
+    'transfer retains draft and controls without restarting the call',
+    (tester) async {
+      final audio = _FakeAudioBridge();
+      final notification = _FakeCallNotificationBridge();
+      final client = _FakeSimpleVoiceClient(
+        controlPacket: {
+          'type': 'status',
+          'message': 'Connected as PlayerName.',
+        },
+      );
+      await tester.pumpWidget(
+        TunderVoiceApp(
+          server: 'http://192.168.1.64:24455',
+          audioBridge: audio,
+          notificationBridge: notification,
+          clientFactory: (_) => client,
+          showOpeningSplash: false,
+        ),
+      );
+      await tester.enterText(
+        find.byKey(const Key('usernameField')),
+        'PlayerName',
+      );
+      await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+      await _tapVisible(tester, find.byKey(const Key('joinButton')));
+      await tester.tap(find.text('Chat'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('chatInput')), 'draft');
+      client.packetHandler!({'type': 'status', 'message': 'Changing server'});
+      await tester.pumpAndSettle();
+      audio.emit(Uint8List(1920));
+      notification.emit(
+        const CallNotificationAction('reply', message: 'blocked'),
+      );
+      await tester.pumpAndSettle();
+      expect(client.micPackets, isEmpty);
+      expect(client.chatMessages, isEmpty);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('chatInput')))
+            .controller!
+            .text,
+        'draft',
+      );
+      client.packetHandler!({
+        'type': 'status',
+        'message': 'Connected as PlayerName.',
+      });
+      client.packetHandler!({
+        'type': 'capabilities_ack',
+        'selectedMode': 'legacy',
+      });
+      client.packetHandler!({
+        'type': 'status',
+        'message': 'Connected as PlayerName.',
+      });
+      await tester.pumpAndSettle();
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets.length, 1);
+      expect(client.capabilitiesSent, 1);
+      expect(notification.starts.length, 1);
+      expect(audio.micStarts, 1);
+      expect(audio.playbackStarts, 1);
+    },
+  );
+
+  testWidgets('authentication deadline resets for a fallback attempt', (
+    tester,
+  ) async {
+    final client = _FakeSimpleVoiceClient();
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: _FakeAudioBridge(),
+        clientFactory: (_) => client,
+        showOpeningSplash: false,
+      ),
+    );
+    await tester.enterText(
+      find.byKey(const Key('usernameField')),
+      'PlayerName',
+    );
+    await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+    await _tapVisible(tester, find.byKey(const Key('joinButton')));
+    await tester.pump(const Duration(seconds: 7));
+    client.attemptHandler!();
+    await tester.pump(const Duration(seconds: 7));
+    expect(client.disconnected, false);
+    await tester.pump(const Duration(seconds: 2));
+    expect(client.disconnected, true);
+    client.packetHandler!({
+      'type': 'status',
+      'message': 'Connected as PlayerName.',
+    });
+    await tester.pump();
+    expect(find.byKey(const Key('joinButton')), findsOneWidget);
+  });
+
+  testWidgets(
+    'held PTT requires a fresh press after transfer and cancels in background',
+    (tester) async {
+      final audio = _FakeAudioBridge();
+      final client = _FakeSimpleVoiceClient(
+        controlPacket: {
+          'type': 'status',
+          'message': 'Connected as PlayerName.',
+        },
+      );
+      await tester.pumpWidget(
+        TunderVoiceApp(
+          server: 'http://192.168.1.64:24455',
+          audioBridge: audio,
+          notificationBridge: _FakeCallNotificationBridge(),
+          clientFactory: (_) => client,
+          showOpeningSplash: false,
+        ),
+      );
+      await tester.enterText(
+        find.byKey(const Key('usernameField')),
+        'PlayerName',
+      );
+      await tester.enterText(find.byKey(const Key('passwordField')), 'secret');
+      await _tapVisible(tester, find.byKey(const Key('joinButton')));
+      await _tapVisible(tester, find.byKey(const Key('openPttButton')));
+      final zone = find.byKey(const Key('pttHoldZone'));
+      var gesture = await tester.startGesture(tester.getCenter(zone));
+      await tester.pump();
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets.length, 1);
+      client.packetHandler!({'type': 'status', 'message': 'Changing server'});
+      await tester.pump();
+      client.packetHandler!({
+        'type': 'status',
+        'message': 'Connected as PlayerName.',
+      });
+      client.packetHandler!({
+        'type': 'capabilities_ack',
+        'selectedMode': 'legacy',
+      });
+      await tester.pump();
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets.length, 1);
+      await gesture.up();
+      gesture = await tester.startGesture(tester.getCenter(zone));
+      await tester.pump();
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets.length, 2);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets.length, 2);
+      await gesture.cancel();
+      await tester.tap(find.text('Kembali'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('openMicSwitch')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('inlinePtt')));
+      final inline = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('inlinePtt'))),
+      );
+      // The scroll view's drag recognizer waits before accepting a hold.
+      await tester.pump(kPressTimeout);
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets.length, 3);
+      await inline.cancel();
+      audio.emit(Uint8List(1920));
+      await tester.pump();
+      expect(client.micPackets.length, 3);
+    },
+  );
+
+  testWidgets('opening splash appears before join screen', (tester) async {
+    await tester.pumpWidget(
+      const TunderVoiceApp(server: 'http://192.168.1.64:24455'),
+    );
+
+    expect(find.text(appTitle), findsOneWidget);
+    expect(find.byKey(const Key('usernameField')), findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 2100));
+
+    expect(find.byKey(const Key('usernameField')), findsOneWidget);
+  });
+}
+
+Uint8List _opusFrame() {
+  final bytes = Uint8List(23);
+  final data = ByteData.sublistView(bytes);
+  data.setUint8(0, 0x53);
+  data.setUint8(1, 0x56);
+  data.setUint8(2, 2);
+  data.setUint16(12, 48000, Endian.little);
+  data.setUint8(14, 1);
+  data.setUint8(15, 1);
+  data.setUint32(16, 3, Endian.little);
+  bytes.setAll(20, [0xf8, 0xff, 0xfe]);
+  return bytes;
+}
+
+Future<void> _joinForCodecTest(
+  WidgetTester tester,
+  _FakeAudioBridge audio,
+  _FakeSimpleVoiceClient client, {
+  _FakeCallNotificationBridge? notification,
+}) async {
+  FlutterSecureStorage.setMockInitialValues({});
+  addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+  await tester.pumpWidget(
+    TunderVoiceApp(
+      server: 'http://192.168.1.64:24455',
+      audioBridge: audio,
+      clientFactory: (_) => client,
+      notificationBridge: notification ?? _FakeCallNotificationBridge(),
+      showOpeningSplash: false,
+    ),
+  );
+  await tester.enterText(find.byKey(const Key('usernameField')), 'PlayerName');
+  await tester.enterText(
+    find.byKey(const Key('passwordField')),
+    'test-password',
+  );
+  await _tapVisible(tester, find.byKey(const Key('joinButton')));
+}
+
+class _FakeSimpleVoiceClient extends SimpleVoiceClient {
+  _FakeSimpleVoiceClient({this.controlPacket})
+    : super(Uri.parse('ws://voice.example.com/ws'));
+
+  Map<String, Object?>? controlPacket;
+  Object? connectError;
+  void Function(Map<String, Object?>)? packetHandler;
+  void Function(Uint8List)? audioHandler;
+  void Function(int?, String)? closeHandler;
+  void Function()? attemptHandler;
+  bool acknowledge = true;
+  bool? lastOpusDecoder;
+  var connects = 0;
+  var capabilitiesSent = 0;
+  var disconnected = false;
+  final micPackets = <Uint8List>[];
+  final chatMessages = <String>[];
+
+  @override
+  Future<void> connect({
+    required String username,
+    required String password,
+    required void Function(Map<String, Object?> packet) onControlPacket,
+    required void Function(Uint8List bytes) onAudioFrame,
+    required void Function(int? code, String reason) onClosed,
+    void Function()? onJoinAttempt,
+    String? discoveredVersion,
+  }) async {
+    connects++;
+    if (connectError != null) throw connectError!;
+    packetHandler = onControlPacket;
+    audioHandler = onAudioFrame;
+    closeHandler = onClosed;
+    attemptHandler = onJoinAttempt;
+    onJoinAttempt?.call();
+    final packet = controlPacket;
+    if (packet != null) {
+      onControlPacket(packet);
+    }
+  }
+
+  @override
+  void sendCapabilities({
+    bool opusEncoder = false,
+    bool opusDecoder = false,
+    bool renegotiate = false,
+  }) {
+    capabilitiesSent++;
+    lastOpusDecoder = opusDecoder;
+    if (acknowledge) {
+      packetHandler?.call({
+        'type': 'capabilities_ack',
+        'selectedMode': opusDecoder ? 'svg-v2' : 'legacy',
+        'selectedMicFormat': opusEncoder ? 'opus' : 'pcm16le',
+      });
+    }
+  }
+
+  @override
+  void sendMicPacket(Uint8List packet) {
+    micPackets.add(packet);
+  }
+
+  @override
+  void sendChat(String message) {
+    chatMessages.add(message);
+  }
+
+  @override
+  Future<void> disconnect() async {
+    disconnected = true;
+  }
+}
+
+class _FakeCallNotificationBridge implements CallNotificationBridge {
+  final _controller = StreamController<CallNotificationAction>.broadcast(
+    sync: true,
+  );
+  final starts = <Map<String, Object?>>[];
+  final updates = <Map<String, Object?>>[];
+  var stops = 0;
+  var permissionRequests = 0;
+
+  void emit(CallNotificationAction action) => _controller.add(action);
+
+  @override
+  Stream<CallNotificationAction> get actions => _controller.stream;
+
+  @override
+  Future<bool> requestPermission() async {
+    permissionRequests++;
+    return true;
+  }
+
+  @override
+  Future<void> start({
+    required String server,
+    required String status,
+    required bool muted,
+    required bool speaker,
+    String transientStatus = '',
+    Map<String, String> labels = const {},
+  }) async {
+    starts.add(
+      _payload(
+        server: server,
+        status: status,
+        muted: muted,
+        speaker: speaker,
+        transientStatus: transientStatus,
+        labels: labels,
+      ),
+    );
+  }
+
+  @override
+  Future<void> update({
+    required String server,
+    required String status,
+    required bool muted,
+    required bool speaker,
+    String transientStatus = '',
+    Map<String, String> labels = const {},
+  }) async {
+    updates.add(
+      _payload(
+        server: server,
+        status: status,
+        muted: muted,
+        speaker: speaker,
+        transientStatus: transientStatus,
+        labels: labels,
+      ),
+    );
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+  }
+
+  Map<String, Object?> _payload({
+    required String server,
+    required String status,
+    required bool muted,
+    required bool speaker,
+    required String transientStatus,
+    required Map<String, String> labels,
+  }) {
+    return {
+      'server': server,
+      'status': status,
+      'muted': muted,
+      'speaker': speaker,
+      'transientStatus': transientStatus,
+      'labels': labels,
+    };
+  }
+}
+
+Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 10; i++) {
+    await tester.pump(const Duration(milliseconds: 10));
+    if (finder.evaluate().isNotEmpty) return;
+  }
+}
+
+Future<void> _pumpUntil(WidgetTester tester, bool Function() condition) async {
+  for (var i = 0; i < 50; i++) {
+    await tester.pump(const Duration(milliseconds: 10));
+    if (condition()) return;
+  }
+}
+
+class _FakeAudioBridge implements AudioBridge {
+  AudioCodecSupport codecSupport = const AudioCodecSupport();
+  Future<Uint8List?> Function()? encodeResult;
+  bool silentDecoder = false;
+  @override
+  Future<AudioCodecSupport> prepareCodecs() async => codecSupport;
+  @override
+  Future<Uint8List?> encodeOpus(
+    Uint8List pcm, {
+    required int generation,
+    required int timestampUs,
+  }) async => encodeResult == null
+      ? Uint8List.fromList([0xf8, 0xff, 0xfe])
+      : await encodeResult!();
+  @override
+  Future<Uint8List> decodeOpus(
+    Uint8List packet, {
+    required int channels,
+  }) async => silentDecoder ? Uint8List(0) : Uint8List.fromList([0x10, 0x27]);
+  @override
+  Future<void> resetCodecs() async {}
+
+  _FakeAudioBridge({this.permissionGranted = true, String audioDebugInfo = ''})
+    : _state = AudioBridgeState(audioDebugInfo: audioDebugInfo);
+
+  final bool permissionGranted;
+  final _controller = StreamController<Uint8List>.broadcast();
+  AudioBridgeState _state;
+  var playedPackets = 0;
+  var micStarts = 0;
+  var playbackStarts = 0;
+  final speakerphoneCalls = <bool>[];
+
+  void emit(Uint8List packet) => _controller.add(packet);
+
+  @override
+  Stream<Uint8List> get micPackets => _controller.stream;
+
+  @override
+  AudioBridgeState get state => _state;
+
+  @override
+  Future<void> playPcm16(Uint8List bytes, {required int channels}) async {
+    playedPackets++;
+  }
+
+  @override
+  Future<String> refreshAudioRoute() async => _state.audioRoute;
+
+  @override
+  Future<String> refreshAudioDebugInfo() async => _state.audioDebugInfo;
+
+  @override
+  Future<bool> requestMicPermission() async {
+    _state = _state.copyWith(
+      micPermissionGranted: permissionGranted,
+      lastError: permissionGranted ? '' : 'Microphone permission denied.',
+    );
+    return permissionGranted;
+  }
+
+  @override
+  Future<void> resetAudio() async {
+    _state = const AudioBridgeState();
+    if (!_controller.isClosed) {
+      await _controller.close();
+    }
+  }
+
+  @override
+  Future<bool> setSpeakerphone(bool enabled) async {
+    speakerphoneCalls.add(enabled);
+    _state = _state.copyWith(
+      speakerphoneEnabled: enabled,
+      audioRoute: enabled ? 'speaker' : 'normal',
+    );
+    return true;
+  }
+
+  @override
+  Future<bool> startMic() async {
+    micStarts++;
+    _state = _state.copyWith(micRunning: permissionGranted);
+    return permissionGranted;
+  }
+
+  @override
+  Future<bool> startPlayback() async {
+    playbackStarts++;
+    _state = _state.copyWith(playbackRunning: true);
+    return true;
+  }
+
+  @override
+  Future<void> stopMic() async {
+    _state = _state.copyWith(micRunning: false);
+  }
+
+  @override
+  Future<void> stopPlayback() async {
+    _state = _state.copyWith(playbackRunning: false);
+  }
+}

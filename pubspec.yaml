@@ -1,0 +1,40 @@
+name: tundercraft_voice
+description: "Aplikasi voice chat Android untuk pemain server TunderCraft SMP."
+publish_to: 'none'
+repository: https://github.com/Keysc25/Voice-TunderCraft
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: any
+  flutter_secure_storage: ^10.3.1
+  url_launcher: ^6.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  generate: true
+  uses-material-design: true
+
+  assets:
+    - assets/images/icon.png
+    - assets/images/logo.png
+    - LICENSE
+    - assets/fonts/OFL.txt
+    - assets/SimpleVoice-Geyser-LICENSE.txt
+    - assets/NOTICE.md
+
+  fonts:
+    - family: PressStart2P
+      fonts:
+        - asset: assets/fonts/PressStart2P-Regular.ttf
