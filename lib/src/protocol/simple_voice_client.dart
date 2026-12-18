@@ -22,6 +22,9 @@ abstract interface class VoiceWebSocket {
   Future<void> close();
 }
 
+/// Jarak ping WebSocket; harus jauh di bawah batas idle server (2 menit).
+const voiceKeepAliveInterval = Duration(seconds: 30);
+
 class SimpleVoiceClient {
   SimpleVoiceClient(this.websocketUri, {VoiceWebSocketConnector? connector})
     : _connector = connector ?? _connectWebSocket;
@@ -223,6 +226,9 @@ Future<VoiceWebSocket> _connectWebSocket(Uri uri) async {
     uri.toString(),
     compression: CompressionOptions.compressionOff,
   );
+  // Server memutus koneksi yang diam 2 menit. Saat mic mati dan tidak ada
+  // yang bicara, tidak ada data yang lewat, jadi kirim ping berkala.
+  socket.pingInterval = voiceKeepAliveInterval;
   return _IoVoiceWebSocket(socket);
 }
 
