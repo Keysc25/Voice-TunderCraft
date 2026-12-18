@@ -1,2 +1,2 @@
-a06464edc3f91ab9be9c6e806cac9368585f162de5e573d3257a9cdc84cee202  TunderCraft-Voice-HP-baru.apk
-996ddfd1cb757be1af0c02c4a5c05942721530677ca41e59d361868496706546  TunderCraft-Voice-HP-lama.apk
+70c327626b53df15e7541366c0110d4e7e0d0558e11fad586ad52fc1fb2778e5  TunderCraft-Voice-HP-baru.apk
+66b7efceaeb53bf4a98e6b1b8e58fc7fd235963b1925b51442dcc72918fe3cee  TunderCraft-Voice-HP-lama.apk
