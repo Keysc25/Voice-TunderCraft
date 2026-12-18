@@ -744,7 +744,7 @@ void main() {
     },
   );
 
-  testWidgets('test audio starts local mic monitor and stops cleanly', (
+  testWidgets('test audio records, plays back on speaker, then finishes', (
     tester,
   ) async {
     final audio = _FakeAudioBridge();
@@ -760,22 +760,67 @@ void main() {
 
     expect(find.text('Stop tes suara'), findsOneWidget);
     expect(audio.state.micRunning, isTrue);
-    expect(audio.state.playbackRunning, isTrue);
+    expect(audio.state.playbackRunning, isFalse);
 
+    audio.emit(Uint8List(1920));
     audio.emit(Uint8List(1920));
     await _pumpUntilFound(
       tester,
-      find.text('Suara mic kamu sedang diputar balik.'),
+      find.text('Bicara sekarang... suaramu direkam 3 detik.'),
+    );
+    expect(audio.playedPackets, 0);
+
+    await tester.pump(const Duration(seconds: 3));
+    await _pumpUntil(tester, () => audio.playedPackets == 2);
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(audio.playedPackets, 2);
+    expect(audio.micRunningWhilePlaying, everyElement(isFalse));
+    expect(audio.speakerphoneCalls, isEmpty);
+    expect(find.text('Tes suara'), findsOneWidget);
+    expect(find.textContaining('Tes selesai'), findsWidgets);
+    expect(audio.state.playbackRunning, isFalse);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('test audio can be stopped while recording', (tester) async {
+    final audio = _FakeAudioBridge();
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: audio,
+        showOpeningSplash: false,
+      ),
     );
 
-    expect(find.text('Suara mic kamu sedang diputar balik.'), findsOneWidget);
-    expect(audio.playedPackets, 1);
-
+    await _tapVisible(tester, find.byKey(const Key('testAudioButton')));
+    audio.emit(Uint8List(1920));
+    await tester.pump();
     await _tapVisible(tester, find.byKey(const Key('testAudioButton')));
 
     expect(find.text('Tes suara'), findsOneWidget);
     expect(audio.state.micRunning, isFalse);
-    expect(audio.state.playbackRunning, isFalse);
+    await tester.pump(const Duration(seconds: 4));
+    expect(audio.playedPackets, 0);
+  });
+
+  testWidgets('test audio without mic sound tells the player', (tester) async {
+    final audio = _FakeAudioBridge();
+    await tester.pumpWidget(
+      TunderVoiceApp(
+        server: 'http://192.168.1.64:24455',
+        audioBridge: audio,
+        showOpeningSplash: false,
+      ),
+    );
+
+    await _tapVisible(tester, find.byKey(const Key('testAudioButton')));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+
+    expect(find.text('Tes suara'), findsOneWidget);
+    expect(find.textContaining('Mic tidak menangkap suara'), findsWidgets);
+    await tester.pump(const Duration(seconds: 5));
   });
 
   testWidgets('denied mic permission shows human audio message', (
@@ -1173,6 +1218,7 @@ class _FakeAudioBridge implements AudioBridge {
   var micStarts = 0;
   var playbackStarts = 0;
   final speakerphoneCalls = <bool>[];
+  final micRunningWhilePlaying = <bool>[];
 
   void emit(Uint8List packet) => _controller.add(packet);
 
@@ -1185,6 +1231,7 @@ class _FakeAudioBridge implements AudioBridge {
   @override
   Future<void> playPcm16(Uint8List bytes, {required int channels}) async {
     playedPackets++;
+    micRunningWhilePlaying.add(_state.micRunning);
   }
 
   @override

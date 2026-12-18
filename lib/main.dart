@@ -278,6 +278,13 @@ class _HomeScreenState extends State<_HomeScreen> with WidgetsBindingObserver {
   int _emptyEncodes = 0;
   bool _localAudioTest = false;
   bool _localAudioActive = false;
+  bool _localAudioPlaying = false;
+  int _localAudioTestRun = 0;
+  final List<Uint8List> _testRecording = [];
+  int _testRecordingBytes = 0;
+  static const _testRecordDuration = Duration(seconds: 3);
+  // PCM16 mono 48 kHz = 96 byte per milidetik; batasi rekaman tes 4 detik.
+  static const _testMaxBytes = 96 * 4000;
   bool _rememberPassword = false;
   bool _passwordVisible = false;
   bool _bedrock = true;
@@ -1226,6 +1233,8 @@ class _HomeScreenState extends State<_HomeScreen> with WidgetsBindingObserver {
           _reconnectAttempts = 0;
           _localAudioTest = false;
           _localAudioActive = false;
+          _localAudioPlaying = false;
+          _localAudioTestRun++;
         }
         final wasTransferring = _transferring;
         resumedTransfer = wasTransferring;
@@ -1605,6 +1614,8 @@ class _HomeScreenState extends State<_HomeScreen> with WidgetsBindingObserver {
       _client = null;
       _localAudioTest = false;
       _localAudioActive = false;
+      _localAudioPlaying = false;
+      _localAudioTestRun++;
       _diagnostics = _withAudioState(
         _diagnostics,
       ).copyWith(state: AppConnectionState.disconnected);
@@ -1667,7 +1678,10 @@ class _HomeScreenState extends State<_HomeScreen> with WidgetsBindingObserver {
 
   void _handleMicPacket(Uint8List packet) {
     if (_localAudioTest) {
-      unawaited(_audio.playPcm16(packet, channels: 1));
+      if (!_localAudioPlaying && _testRecordingBytes < _testMaxBytes) {
+        _testRecording.add(Uint8List.fromList(packet));
+        _testRecordingBytes += packet.length;
+      }
       if (mounted && !_localAudioActive) {
         setState(() => _localAudioActive = true);
       }
@@ -1795,20 +1809,23 @@ class _HomeScreenState extends State<_HomeScreen> with WidgetsBindingObserver {
     await _updateCallNotification();
   }
 
+  // Tes suara: rekam 3 detik, lalu putar lewat speaker (atau headset).
+  // Mic sudah mati saat rekaman diputar, jadi tidak bisa berdenging.
   Future<void> _toggleLocalAudioTest() async {
     if (_localAudioTest) {
       await _stopLocalAudioTest();
       return;
     }
+    final run = ++_localAudioTestRun;
+    _testRecording.clear();
+    _testRecordingBytes = 0;
     setState(() {
       _busy = true;
       _localAudioTest = true;
       _localAudioActive = false;
+      _localAudioPlaying = false;
     });
     await _subscribeMicPackets();
-    final playbackStarted = await _audio.startPlayback();
-    // Lewat speaker telinga, supaya suara mic sendiri tidak berdenging.
-    await _audio.setSpeakerphone(false);
     final micAllowed = await _audio.requestMicPermission();
     final micStarted = micAllowed ? await _audio.startMic() : false;
     if (!mounted) return;
@@ -1818,7 +1835,6 @@ class _HomeScreenState extends State<_HomeScreen> with WidgetsBindingObserver {
         state: micAllowed && micStarted
             ? _diagnostics.state
             : AppConnectionState.degraded,
-        playbackRunning: playbackStarted,
         micPermissionGranted: micAllowed,
         micRunning: micStarted,
         audioError: _audio.state.lastError,
@@ -1826,17 +1842,72 @@ class _HomeScreenState extends State<_HomeScreen> with WidgetsBindingObserver {
     });
     if (!micAllowed) {
       _showToast(_l.micDenied);
-    } else if (!micStarted && _audio.state.lastError.isNotEmpty) {
-      _showToast(_humanReadableAudioError(_audio.state.lastError));
-    } else if (!playbackStarted && _audio.state.lastError.isNotEmpty) {
-      _showToast(_humanReadableAudioError(_audio.state.lastError));
+      return;
     }
+    if (!micStarted) {
+      if (_audio.state.lastError.isNotEmpty) {
+        _showToast(_humanReadableAudioError(_audio.state.lastError));
+      }
+      return;
+    }
+    await Future<void>.delayed(_testRecordDuration);
+    if (!_testStillRunning(run)) return;
+    await _playLocalAudioTest(run);
+  }
+
+  bool _testStillRunning(int run) =>
+      mounted && _localAudioTest && run == _localAudioTestRun;
+
+  Future<void> _playLocalAudioTest(int run) async {
+    await _audio.stopMic();
+    final packets = List<Uint8List>.of(_testRecording);
+    _testRecording.clear();
+    _testRecordingBytes = 0;
+    if (!_testStillRunning(run)) return;
+    if (packets.isEmpty) {
+      await _stopLocalAudioTest();
+      if (mounted) _showToast(_l.audioTestNoSound);
+      return;
+    }
+    setState(() => _localAudioPlaying = true);
+    final started = await _audio.startPlayback();
+    if (!_testStillRunning(run)) return;
+    if (!started) {
+      final error = _audio.state.lastError;
+      await _stopLocalAudioTest();
+      if (mounted) {
+        _showToast(
+          error.isNotEmpty ? _humanReadableAudioError(error) : _l.playbackError,
+        );
+      }
+      return;
+    }
+    setState(() {
+      _diagnostics = _withAudioState(
+        _diagnostics,
+      ).copyWith(playbackRunning: true);
+    });
+    for (final packet in packets) {
+      if (!_testStillRunning(run)) return;
+      await _audio.playPcm16(packet, channels: 1);
+      // Kirim sedikit lebih cepat dari waktu nyata supaya buffer tidak kosong.
+      final ms = (packet.length / 96 * 0.9).round();
+      await Future<void>.delayed(Duration(milliseconds: ms));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    if (!_testStillRunning(run)) return;
+    await _stopLocalAudioTest();
+    if (mounted) _showToast(_l.audioTestDone);
   }
 
   Future<void> _stopLocalAudioTest() async {
+    _localAudioTestRun++;
+    _testRecording.clear();
+    _testRecordingBytes = 0;
     setState(() {
       _localAudioTest = false;
       _localAudioActive = false;
+      _localAudioPlaying = false;
     });
     if (!_connected) {
       await _audio.resetAudio();
@@ -1939,6 +2010,7 @@ class _HomeScreenState extends State<_HomeScreen> with WidgetsBindingObserver {
         !_diagnostics.micPermissionGranted) {
       return _l.micDenied;
     }
+    if (_localAudioPlaying) return _l.audioTestPlaying;
     return _localAudioActive ? _l.audioTestActive : _l.waitingMic;
   }
 

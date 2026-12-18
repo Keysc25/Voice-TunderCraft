@@ -3,7 +3,7 @@ description: "Aplikasi voice chat Android untuk pemain server TunderCraft SMP."
 publish_to: 'none'
 repository: https://github.com/Keysc25/Voice-TunderCraft
 
-version: 1.0.1+2
+version: 1.0.2+3
 
 environment:
   sdk: ^3.12.1
