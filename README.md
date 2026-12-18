@@ -2,7 +2,7 @@
 
 Voice chat untuk pemain **Bedrock** di TunderCraft SMP. Kamu bisa ngobrol dengan pemain Java dan Bedrock yang ada di dekatmu.
 
-## 📱 Android (versi 1.0.2)
+## 📱 Android (versi 1.0.3)
 
 | HP | Unduh |
 |---|---|
